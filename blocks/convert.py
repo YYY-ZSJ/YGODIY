@@ -199,7 +199,8 @@ class Converter:
         if act == "create_token":
             t = st.get("token") or {}
             if "code" in t:
-                self.note("官方衍生物（卡号 %s）换成了 DIY 衍生物" % t["code"])
+                return [new("create_token", source="official", code=int(t["code"]), name=t.get("name", "衍生物"),
+                            count=int(st.get("count", 1)), position=st.get("position", "defense"))]
             return [new("create_token", name=t.get("name", "衍生物"), count=int(st.get("count", 1)),
                         race=t.get("race", "warrior"), attribute=t.get("attribute", "earth"), level=int(t.get("level", 1)),
                         atk=int(t.get("atk", 0)), def_=int(t.get("def", 0)), position=st.get("position", "defense"))]

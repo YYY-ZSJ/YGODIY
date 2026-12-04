@@ -1,74 +1,154 @@
-"""已安装卡号和字段。缓存每个扩展文件的解析结果，增删、替换后按当前目录重新汇总。"""
-import os
-import tempfile
-import zipfile
+"""按实际文件重新汇总编号。缓存单个文件的解析，增删、替换扩展都会反映在下次核查中。"""
 from contextlib import closing
 from functools import lru_cache
+import os
+import re
+import tempfile
+import zipfile
 
+from effect_model.counters import counter_code, script_codes
+from effect_model.lua_numbers import masked_code, own_count_limits, setcode_positions
 from . import cdb, sqlite
-from .expansion import archive_names, copy_database
-from .string_names import read_names
+from .expansion import copy_database
+from .number_index import NumberIndex
+from .string_names import name_entries
+
+_CARD_SCRIPT = re.compile(r"(?:^|/)c(\d+)\.lua$", re.I)
+_EXTENSIONS = (".conf", ".cdb", ".ypk", ".zip", ".lua")
 
 
-def _read_database(path, codes, fields):
-    with closing(sqlite.connect(path, readonly=True)) as connection:
-        codes.update(row[0] for row in connection.query("select id from datas"))
-        if "setcode" not in {column[1].lower() for column in connection.query("pragma table_info(datas)")}:
-            return
-        for (value,) in connection.query("select distinct setcode from datas"):
-            for code in cdb.unpack_setcode(value):
-                fields.setdefault("0x%x" % code, "")
+def _database(path, cards, fields, *, allow_empty=False):
+    with closing(sqlite.connect(path, readonly=True)) as db:
+        tables = {row[0].lower() for row in db.query("select name from sqlite_master where type='table'")}
+        if not tables.intersection(("datas", "texts")) and not allow_empty:
+            raise ValueError("数据库中找不到 datas 或 texts 表")
+        for table in ("datas", "texts"):
+            if table in tables:
+                cards.update(row[0] for row in db.query("select id from " + table))
+        if "datas" in tables and "setcode" in {col[1].lower() for col in db.query("pragma table_info(datas)")}:
+            for (value,) in db.query("select distinct setcode from datas"):
+                fields.update((hex(code), "") for code in cdb.unpack_setcode(value))
 
 
-@lru_cache(maxsize=128)
-def _file_index(path, size, modified):
-    codes, fields, counters = set(), {}, {}
+def _names(text, fields, counters):
+    for kind, code, name in name_entries(text):
+        (fields if kind == "setnames" else counters).add((code, name))
+
+
+def _script(text, fields, counters, limits, card_id):
+    limits.update(own_count_limits(text, card_id))
+    for word in script_codes(text):
+        try:
+            counters.add((counter_code(word), ""))
+        except ValueError:
+            continue
+    if "SetCard" in text or "listed_series" in text or "AddSetcode" in text:
+        masked = masked_code(text)
+        for a, b in setcode_positions(masked):
+            word = masked[a:b]
+            code = int(word, 16 if word.lower().startswith("0x") else 10)
+            if 0 < code <= 0xffff:
+                fields.add((hex(code), ""))
+
+
+@lru_cache(maxsize=256)
+def _file_index(path, signature, allow_empty):
+    cards, fields, counters, limits = set(), set(), set(), set()
     ext = os.path.splitext(path)[1].lower()
-    if ext == ".conf":
+    if ext == ".cdb":
+        _database(path, cards, fields, allow_empty=allow_empty)
+    elif ext in (".conf", ".lua"):
         with open(path, encoding="utf-8-sig", errors="replace") as stream:
-            names = read_names([stream.read()])
-            fields.update(names["setnames"])
-            counters.update(names["counters"])
-    elif ext == ".cdb":
-        _read_database(path, codes, fields)
+            text = stream.read()
+        if ext == ".conf":
+            _names(text, fields, counters)
+        else:
+            match = _CARD_SCRIPT.search(os.path.basename(path))
+            if match:
+                cards.add(int(match[1]))
+            _script(text, fields, counters, limits, int(match[1]) if match else None)
     else:
         with zipfile.ZipFile(path) as archive, tempfile.TemporaryDirectory() as tmp:
-            names = archive_names(archive)
-            fields.update(names["setnames"])
-            counters.update(names["counters"])
-            database = os.path.join(tmp, "pack.cdb")
-            for member in archive.namelist():
-                if member.lower().endswith(".cdb"):
+            for member in archive.infolist():
+                name = member.filename.replace("\\", "/").lower()
+                if name.endswith(".cdb"):
+                    database = os.path.join(tmp, "pack.cdb")
                     copy_database(archive, member, database)
-                    try:
-                        _read_database(database, codes, fields)
-                    except (OSError, sqlite.DatabaseError, ValueError):
-                        continue
-    return codes, fields, counters
+                    _database(database, cards, fields)
+                elif name.endswith(".conf"):
+                    _names(archive.read(member).decode("utf-8-sig", "replace"), fields, counters)
+                elif name.endswith(".lua"):
+                    match = _CARD_SCRIPT.search(name)
+                    if match:
+                        cards.add(int(match[1]))
+                    _script(archive.read(member).decode("utf-8", "replace"), fields, counters, limits, int(match[1]) if match else None)
+    return cards, fields, counters, limits
+
+
+def file_numbers(path, *, allow_empty=False):
+    path = os.path.abspath(path)
+    stat = os.stat(path)
+    return _file_index(path, (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino), allow_empty)
+
+
+def _files(md_dir, expansions, skip_file):
+    if md_dir:
+        data = os.path.join(md_dir, "Data")
+        for name in ("cards.cdb", "script.zip"):
+            path = os.path.join(data, name)
+            if os.path.isfile(path):
+                yield path, "官方卡", name == "cards.cdb", False
+        locales = os.path.join(data, "locales")
+        if os.path.isdir(locales):
+            languages = sorted(os.listdir(locales), key=lambda lang: (lang != "zh-CN", lang != "en-US", lang))
+            have_names = False
+            for lang in languages:
+                db = os.path.join(locales, lang, "cards.cdb")
+                conf = os.path.join(locales, lang, "strings.conf")
+                if os.path.isfile(db):
+                    yield db, "官方卡", False, False
+                if os.path.isfile(conf):
+                    yield conf, "官方卡", False, have_names
+                    have_names = True
+        expansions = expansions or os.path.join(md_dir, "Expansions")
+    if expansions and os.path.isdir(expansions):
+        skipped = os.path.normcase(os.path.normpath(skip_file or ""))
+        def read_error(error):
+            raise error
+        for folder, dirs, files in os.walk(expansions, onerror=read_error):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            for name in sorted(files):
+                path = os.path.join(folder, name)
+                rel = os.path.relpath(path, expansions)
+                if name.lower().endswith(_EXTENSIONS) and os.path.normcase(rel) != skipped:
+                    yield path, "扩展 " + rel, False, False
+
+
+def number_sources(md_dir, expansions, skip_file=None):
+    for path, source, allow_empty, translated in _files(md_dir, expansions, skip_file):
+        try:
+            values = file_numbers(path, allow_empty=allow_empty)
+            if translated:
+                cards, fields, counters, limits = values
+                values = cards, {(k, "") for k, _ in fields}, {(k, "") for k, _ in counters}, limits
+            yield source, values, ""
+        except (OSError, sqlite.DatabaseError, zipfile.BadZipFile, ValueError, RuntimeError) as error:
+            yield source, None, f"无法核查{source}（{os.path.basename(path)}）：{error}"
+
+
+def installed_numbers(md_dir, expansions=None, skip_file=None, *, strict=False):
+    result = NumberIndex()
+    for source, values, error in number_sources(md_dir, expansions, skip_file):
+        if error:
+            if strict:
+                raise ValueError(error)
+            continue
+        cards, fields, counters, limits = values
+        result.add(cards, fields, counters, source, limits)
+    return result
 
 
 def installed_index(md_dir, expansions=None, skip_file=None, *, include_counters=False):
-    codes, fields, counters = {}, {}, {}
-    files = []
-    if md_dir:
-        files.append((os.path.join(md_dir, "Data", "locales", "zh-CN", "cards.cdb"), "官方卡"))
-        expansions = expansions or os.path.join(md_dir, "Expansions")
-    if expansions and os.path.isdir(expansions):
-        for name in sorted(os.listdir(expansions)):
-            if name.lower().endswith((".conf", ".cdb", ".ypk", ".zip")) and os.path.normcase(name) != os.path.normcase(skip_file or ""):
-                files.append((os.path.join(expansions, name), "扩展 " + name))
-    for path, source in files:
-        try:
-            stat = os.stat(path)
-            ids, names, counter_names = _file_index(os.path.abspath(path), stat.st_size, stat.st_mtime_ns)
-        except (OSError, sqlite.DatabaseError, zipfile.BadZipFile, ValueError, RuntimeError):
-            continue
-        for code in ids:
-            codes.setdefault(code, source)
-        if source != "官方卡":
-            for code, name in names.items():
-                if code not in fields or (name and not fields[code][0]):
-                    fields[code] = (name, source)
-            for code, name in counter_names.items():
-                counters.setdefault(code, (name, source))
-    return (codes, fields, counters) if include_counters else (codes, fields)
+    result = installed_numbers(md_dir, expansions, skip_file)
+    values = result.cards, result.labels(result.setnames)
+    return (*values, result.labels(result.counters)) if include_counters else values

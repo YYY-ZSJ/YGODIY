@@ -9,6 +9,43 @@ from .guide_practice import exercises
 
 
 class BlockGuideTest(unittest.TestCase):
+    def test_edit_selection_and_immunity_from_palette(self):
+        from PyQt5.QtWidgets import QApplication, QCheckBox, QComboBox, QSpinBox
+        from blocks.catalog import new
+        from .block_editor import BlockEditor, ROLE_NODE
+
+        self.app = QApplication.instance() or QApplication([])
+        editor = BlockEditor()
+        self.addCleanup(editor.close)
+        editor.load({"schema": SCHEMA, "card": {"code": 100098110, "kind": "monster"}, "effects": []})
+        palette = {item.data(0, ROLE_NODE): item for _, item in editor.palette.blocks()}
+        editor.palette.itemDoubleClicked.emit(palette["immunity"], 0)
+        checks = {w.text(): w for w in editor.fields.findChildren(QCheckBox)}
+        checks["魔法卡"].click()
+        checks["怪兽"].click()
+        scope = next(w for w in editor.fields.findChildren(QComboBox) if w.findData("opp") >= 0)
+        scope.setCurrentIndex(scope.findData("opp"))
+        self.assertIn("不受对方的魔法卡", build(editor.card())["desc"])
+
+        data = editor.card()
+        data["effects"].append(new("effect", type="ignition", operation=[new("to_hand")]))
+        editor.load(data)
+        def slot(item, name):
+            return next(item.child(i) for i in range(item.childCount()) if item.child(i).data(0, ROLE_NODE)[0] == name)
+        action = slot(editor.tree.topLevelItem(1), "operation").child(0)
+        editor.tree.setCurrentItem(slot(action, "cards"))
+        editor.palette.itemDoubleClicked.emit(palette["pick"], 0)
+        distinct = next(w for w in editor.fields.findChildren(QComboBox) if w.findData("attribute") >= 0)
+        distinct.setCurrentIndex(distinct.findData("attribute"))
+        editor.fields.findChild(QSpinBox).setValue(2)
+        self.app.processEvents()
+        saved = editor.card()
+        editor.load(saved)
+        self.assertEqual(editor.card(), saved)
+        result = build(saved)
+        self.assertIn("aux.dabcheck", result["lua"])
+        self.assertIn("属性不同的2", result["desc"])
+
     def test_every_block_has_a_lesson_and_usable_slot_links(self):
         notes = read_notes()
         self.assertEqual(set(notes), set(BLOCKS))

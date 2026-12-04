@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+from itertools import chain
 import json
 import os
 import shutil
@@ -29,10 +30,15 @@ def _portable(tab):
 
 def export_file(path, kind, title, tabs, pack_settings, assets):
     """kind 是 card 或 pack。卡图和资源一起打包，换一台电脑也能导入。"""
+    from .store import card_code
+    settings = pack_settings or {}
+    attached = settings.get("tokens", ())
     cards = []
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
-        for index, tab in enumerate(tabs):
+        for index, tab in enumerate(chain(tabs, attached)):
             entry = _portable(tab)
+            if index >= len(tabs):
+                entry["role"] = "pack_token"
             image = cardinfo.card_image_bytes(tab.get("data") or {}, assets)
             if image:
                 entry["image"] = "images/%d.img" % index
@@ -46,8 +52,27 @@ def export_file(path, kind, title, tabs, pack_settings, assets):
             entry["diy"].pop("media", None)
             entry["media"] = files
             cards.append(entry)
-        manifest = {"format": FORMAT, "kind": kind, "title": title, "diy": copy.deepcopy(pack_settings or {}), "cards": cards}
+        manifest = {"format": FORMAT, "kind": kind, "title": title, "cards": cards,
+                    "diy": {k: v for k, v in settings.items() if k != "tokens"}}
+        if kind == "card" and len(cards) > 1:
+            manifest["token_dependencies"] = [card_code(entry["data"]) for entry in cards[1:]]
         archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
+
+
+def save_artwork(image, assets):
+    os.makedirs(assets, exist_ok=True)
+    reference = hashlib.sha256(image).hexdigest()       # 标签页按内容命名卡图
+    target = os.path.join(assets, reference + ".img")
+    if not os.path.isfile(target):
+        temporary = target + "." + uuid.uuid4().hex + ".tmp"
+        try:
+            with open(temporary, "wb") as stream:
+                stream.write(image)
+            os.replace(temporary, target)
+        finally:
+            if os.path.exists(temporary):
+                os.remove(temporary)
+    return reference
 
 
 def _new_tab(title, data, diy, image, media, assets, default_data):
@@ -59,19 +84,7 @@ def _new_tab(title, data, diy, image, media, assets, default_data):
     merged.pop("_image_ref", None)
     tab = {"title": title, "data": merged, "diy": diy, "_card_uid": uid}
     if image:
-        os.makedirs(assets, exist_ok=True)
-        reference = hashlib.sha256(image).hexdigest()       # 标签页按内容命名卡图
-        target = os.path.join(assets, reference + ".img")
-        if not os.path.isfile(target):
-            temporary = target + "." + uid + ".tmp"
-            try:
-                with open(temporary, "wb") as stream:
-                    stream.write(image)
-                os.replace(temporary, target)
-            finally:
-                if os.path.exists(temporary):
-                    os.remove(temporary)
-        merged["_image_ref"] = reference
+        merged["_image_ref"] = save_artwork(image, assets)
     if media:
         folder = os.path.join(assets, MEDIA_FOLDER)
         os.makedirs(folder, exist_ok=True)
@@ -94,20 +107,32 @@ def read_ydiy(path, assets, default_data):
         if manifest.get("format") != FORMAT or manifest.get("kind") not in ("card", "pack"):
             raise ValueError("不是 YGODIY 的卡片或卡包文件。")
         names = set(archive.namelist())
-        tabs = []
-        for entry in manifest.get("cards", []):
+        from .store import card_code
+        tabs, attached = [], []
+        dependencies = manifest.get("token_dependencies", ()) if manifest["kind"] == "card" else ()
+        for i, entry in enumerate(manifest.get("cards", [])):
+            data = entry.get("data") or {}
+            resource = entry.get("role") == "pack_token" or (i > 0 and card_code(data) in dependencies)
+            if resource and not cardinfo.from_ygodiy(data)[0]["type"] & cardinfo.TYPE_TOKEN:
+                raise ValueError("卡包附属资源「%s」不是衍生物。" % data.get("name", ""))
             image = archive.read(entry["image"]) if entry.get("image") in names else None
             media = {}
             for kind, name in (entry.get("media") or {}).items():
                 if name in names and kind in expansion.MEDIA_FOLDERS and os.path.splitext(name)[1].lower() in expansion.MEDIA_FOLDERS[kind]:
                     media[kind] = (os.path.splitext(name)[1].lower(), archive.read(name))
-            tabs.append(_new_tab(entry.get("title", "导入的卡"), entry.get("data") or {}, dict(entry.get("diy") or {}), image, media, assets, default_data))
-    return {"kind": manifest["kind"], "title": manifest.get("title", "导入的卡包"), "diy": manifest.get("diy") or {}, "tabs": tabs}
+            doc = _new_tab(entry.get("title", "导入的卡"), data, dict(entry.get("diy") or {}), image, media,
+                           assets, {} if resource else default_data)
+            (attached if resource else tabs).append(doc)
+    settings = dict(manifest.get("diy") or {})
+    if attached:
+        settings["tokens"] = attached
+    return {"kind": manifest["kind"], "title": manifest.get("title", "导入的卡包"), "diy": settings,
+            "tabs": tabs, "token_dependencies": manifest.get("token_dependencies", [])}
 
 
 def read_ypk(path, assets, default_data):
     """从独立 cdb 或扩展包还原卡片，有脚本时原样保留。"""
-    tabs = []
+    tabs, attached = [], []
     with expansion.open_cards(path, pack_settings=True) as (title, settings, cards):
         for card in cards:
             rec = card["record"]
@@ -124,15 +149,19 @@ def read_ypk(path, assets, default_data):
                 diy["cdb_original"] = original
             if rec["ot"] != 3:
                 diy["cdb_ot"] = rec["ot"]
-            tabs.append(_new_tab(rec["name"], data, diy, card["art"], card["media"], assets, default_data))
-    return {"kind": "pack", "title": title, "diy": settings, "tabs": tabs}
+            resource = bool(rec["type"] & cardinfo.TYPE_TOKEN)
+            doc = _new_tab(rec["name"], data, diy, card["art"], card["media"], assets, {} if resource else default_data)
+            (attached if resource else tabs).append(doc)
+    if attached:
+        settings["tokens"] = attached
+    return {"kind": "pack", "title": title, "diy": settings, "tabs": tabs, "database_only": path.lower().endswith(".cdb")}
 
 
 def read_file(path, assets, default_data):
     reader = read_ydiy if path.lower().endswith(EXTENSION) else read_ypk
     result = reader(path, assets, default_data)
-    if not result["tabs"]:
-        raise ValueError("这个文件里没有卡片。")
+    if not result["tabs"] and not result["diy"].get("tokens"):
+        raise ValueError("这个文件里没有卡片或衍生物。")
     return result
 
 
@@ -182,12 +211,13 @@ def recycled(recycle_folder):
     return rows
 
 
-def restore(path, expansions):
+def restore(path, expansions, md_dir=None):
     target = os.path.join(expansions, os.path.basename(path))
     if os.path.exists(target):
         raise ValueError("MDPro3 里已经有同名的卡包，请先卸载那个。")
-    os.makedirs(expansions, exist_ok=True)
-    shutil.move(path, target)
+    from ygopack.install import install_file
+    install_file(path, expansions, md_dir, allow_update=False)
+    os.remove(path)
     os.rmdir(os.path.dirname(path))
     return target
 

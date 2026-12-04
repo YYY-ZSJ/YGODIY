@@ -31,6 +31,15 @@ def archive_setnames(archive):
     return archive_names(archive)["setnames"]
 
 
+def project_id(archive):
+    if "corres_srv.ini" in archive.namelist():
+        text = archive.read("corres_srv.ini").decode("utf-8-sig", "replace")
+        found = re.search(r"^YGODIYProjectId[ \t]*=[ \t]*([0-9a-fA-F]{32})[ \t]*\r?$", text, re.M)
+        if found:
+            return found[1].lower()
+    return ""
+
+
 def _title(archive, fallback):
     if "corres_srv.ini" in archive.namelist():
         found = re.search(r"^PackName\s*=\s*(.+)$", archive.read("corres_srv.ini").decode("utf-8", "replace"), re.M)
@@ -108,6 +117,8 @@ def open_cards(path, *, pack_settings=False):
         return
     with zipfile.ZipFile(path) as archive, tempfile.TemporaryDirectory() as folder:
         names = archive_names(archive)
+        if pack_settings and (owner := project_id(archive)):
+            names["project_id"] = owner
         yield _title(archive, stem), (names if pack_settings else names["setnames"]), _records(archive, folder)
 
 

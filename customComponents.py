@@ -3,9 +3,9 @@ from PyQt5.QtWidgets import QWidget, QPushButton, QApplication, QVBoxLayout, QTe
 
 
 
-from PyQt5.QtCore import Qt, QPropertyAnimation, pyqtSignal, QRect, QRectF, QPointF, QSize, QPoint, QSizeF, pyqtProperty, QRectF, QRunnable, pyqtSlot, pyqtSignal, QObject, QThreadPool, QSignalBlocker, QEvent, QTimer
+from PyQt5.QtCore import Qt, QPropertyAnimation, pyqtSignal, QRect, QRectF, QPointF, QSize, QPoint, QSizeF, pyqtProperty, QRectF, QRunnable, pyqtSlot, pyqtSignal, QObject, QThreadPool, QSignalBlocker, QEvent, QTimer, QRegularExpression
 
-from PyQt5.QtGui import QColor, QPainter, QBrush, QCursor, QPen, QColor, QPolygonF, QFont, QIcon, QFontMetricsF, QFontMetrics, QFontDatabase, QPixmap, QPainterPath, QMovie, QIntValidator, QGuiApplication, QTransform
+from PyQt5.QtGui import QColor, QPainter, QBrush, QCursor, QPen, QColor, QPolygonF, QFont, QIcon, QFontMetricsF, QFontMetrics, QFontDatabase, QPixmap, QPainterPath, QMovie, QIntValidator, QGuiApplication, QTransform, QRegularExpressionValidator
 
 
 import math
@@ -631,6 +631,14 @@ class CustomTextEdit(QTextEdit):
     def on_text_changed(self):
         if not self.is_programmatic_change:
             self.has_user_type = True
+
+
+class CardStatValidator(QRegularExpressionValidator):
+    def __init__(self, parent):
+        super().__init__(QRegularExpression('[0-9?]*'), parent)
+
+    def validate(self, text, pos):
+        return super().validate(text.replace('？', '?'), pos)
 
 
 class CustomLineEdit(QLineEdit):

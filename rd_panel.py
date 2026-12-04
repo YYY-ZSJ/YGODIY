@@ -348,6 +348,7 @@ _RD_ROW_RULES = (
     {"labels": ("类型",)},
     {"labels": ("属性：",)},                      # 属性
     {"labels": ("等级", "阶级")},                  # 等级 / 阶级
+    {"labels": ("连接值",)},
     {"labels": ("攻击",)},                        # 攻击 / 防御 / 极限攻击
     # 灵摆刻度 + 灵摆效果自成一块，必须排在下面的 text_edit 规则之前，
     # 否则会被它抢先匹配走。
@@ -772,6 +773,8 @@ def _rd_bind_shared_fields(rd, editor):
         bind(getattr(rd, name).currentTextChanged, getattr(editor, name).setCurrentText)
     for attr, button in rd.attribute_btn_dict.items():
         bind(button.clicked, lambda checked=False, attr=attr: editor.attribute_update(attr))
+    for button, source in zip(rd.link_buttons, editor.link_control_list):
+        bind(button.clicked, lambda checked, source=source: source.click())
 
     def level_changed(*_):
         if getattr(rd, "_rd_synced_detail_is_xyz", False):

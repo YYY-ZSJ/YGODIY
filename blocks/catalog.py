@@ -18,6 +18,7 @@ import os
 
 from .card_queries import CAPABILITIES, CARD_STATES, CARD_VALUES, PREVIOUS_VALUES, RELATIONS, SHUFFLE_PILES, choices
 from .script import palette as script_palette
+from .selection import DIFFERENT, DISTINCT, distinct_text
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAX_CARD_CODE = 999_999_999
@@ -76,6 +77,7 @@ EVENTS = [("free", "（没有，自由时点）"), ("summon", "这张卡召唤�
           ("monster_battle_destroyed", "怪兽被战斗破坏"), ("monster_battle_start", "怪兽进行战斗的伤害步骤开始时"),
           ("monster_damage_step_end", "怪兽进行战斗的伤害步骤结束时"),
           ("chain_solved", "卡或效果的处理完了"), ("chain_negated", "卡或效果的发动被无效"), ("chain_end", "连锁全部处理完"),
+          ("chain_disabled", "连锁中效果本身被无效"), ("break_effect", "同一效果分步处理之间"),
           ("bp_start", "战斗阶段开始时"), ("cards_set", "魔法·陷阱卡被盖放"), ("monsters_set", "怪兽被里侧盖放"),
           ("pos_changed", "表示形式变更"), ("detached", "超量素材被取除"), ("recovered", "回复基本分"),
           ("equipped", "装备卡被装备"), ("leaving", "这张卡要从场上离开（配合「每次……」）"), ("cards_moved", "卡移动"),
@@ -88,7 +90,7 @@ PLAYER_EVENTS = ("draw", "attack", "chaining", "standby", "end", "battle_end", "
                  "monster_spsummoned", "summon_attempt", "spsummon_attempt", "monster_summoned_both",
                  "player_battle_damaged", "player_damaged", "cards_to_grave", "cards_banished", "cards_destroyed",
                  "cards_to_hand", "cards_to_deck", "cards_leave_field", "monster_battle_destroyed", "monster_battle_start",
-                 "monster_damage_step_end", "chain_solved", "chain_negated", "bp_start", "cards_set", "monsters_set",
+                 "monster_damage_step_end", "chain_solved", "chain_negated", "chain_disabled", "bp_start", "cards_set", "monsters_set",
                  "pos_changed", "detached", "recovered", "equipped", "cards_moved", "predraw")
 # 发动 / 适用的位置：可以勾好几个（「这张卡在手卡·墓地存在的场合」「把场上·墓地的这张卡除外才能发动」）
 RANGES = [("mzone", "怪兽区"), ("szone", "魔法与陷阱区域"), ("fzone", "场地区域"), ("pzone", "灵摆区域"),
@@ -100,8 +102,8 @@ LIMITS = [("", "不限次数"), ("card", "这张卡1回合1次"), ("name", "这�
 DAMAGE_STEP = [("", "不能在伤害步骤发动"), ("yes", "伤害步骤也能发动"), ("calc", "伤害计算时也能发动")]
 SS_POSITIONS = [("faceup", "表侧表示（自己选攻守）"), ("attack", "表侧攻击表示"), ("defense", "表侧守备表示"),
                 ("facedown", "里侧守备表示")]
-DIFFERENT = [("", "卡名可以相同"), ("yes", "卡名各不相同")]
-PLACE_ZONES = [("szone", "魔法与陷阱区域"), ("fzone", "场地区域"), ("pzone", "灵摆区域")]
+BACKROW_TYPES = [("as_spell", "永续魔法"), ("as_trap", "永续陷阱")]
+PLACE_ZONES = [("szone", "魔法与陷阱区域"), ("fzone", "场地区域"), ("pzone", "灵摆区域")] + [(key, "把怪兽当作" + label) for key, label in BACKROW_TYPES]
 FUSION_MATS = [("hf", "手卡·场上"), ("hfg", "手卡·场上·墓地（墓地的除外）"), ("hfd", "手卡·场上·卡组"),
                ("hand", "手卡"), ("field", "场上")]
 RITUAL_LEVELS = [("greater", "等级合计在仪式怪兽的等级以上"), ("equal", "等级合计和仪式怪兽的等级相同")]
@@ -153,6 +155,27 @@ def effect_codes():
 
 def code_zh(name):
     return next((c["zh"] for c in effect_codes() if c["name"] == name), name)
+
+
+def token_source(node):
+    if node.get("block") == "summon_pack_token":
+        return "pack"
+    return node.get("source", "pack" if node.get("code") else "inline")
+
+
+def token_label(node):
+    if token_source(node) == "inline":
+        return "「%s」" % node.get("name", "衍生物")
+    if not node.get("code"):
+        return "衍生物（请选择）"
+    return "「%s」（%s）" % (node.get("name") or "衍生物", node["code"])
+
+
+def canonical_token(node):
+    if isinstance(node, dict) and (node.get("block") == "summon_pack_token" or
+                                   node.get("block") == "create_token" and "source" not in node):
+        return dict(node, block="create_token", source=token_source(node))
+    return node
 
 
 class Block:
@@ -264,6 +287,15 @@ def _cont_show(n):
                                                 " · 灵摆效果" if n.get("part") == "pendulum" else "")
 
 
+def immunity_effect(node):
+    """分类抗性沿用永续效果的范围、适用条件和来源筛选。"""
+    filters = [{"block": "f_kind", "kind": node["kind"]}]
+    if node.get("activated") == "yes":
+        filters.append({"block": "f_activated_effect"})
+    return {"block": "continuous", "mode": "self", "code": "EFFECT_IMMUNE_EFFECT", "range": node["range"],
+            "against": node["against"], "condition": node.get("condition", []), "value_cards": filters}
+
+
 # ---------------------------------------------------------------- 效果（帽子块）
 _add(
     Block("effect", "hat", "效果", "会发动的效果",
@@ -292,6 +324,15 @@ _add(
            ("filter", "只对这样的卡（不需要可以空着）", "filter", 0), ("value_cards", "数值：只对这样的卡成立（可以空着）", "filter", 0)],
           show=_cont_show,
           hint="不发动、一直适用：EFFECT_TYPE_SINGLE / FIELD / EQUIP（装备怪兽）+ 引擎的效果代码（259 种）"),
+    Block("immunity", "hat", "效果", "分类抗性（不受怪兽、魔法或陷阱效果影响）",
+          [("kind", "不受哪些效果影响（可多选）", "multi", KINDS),
+           ("against", "效果来源", "choice", [("any", "双方"), ("opp", "仅对方"), ("other", "这张卡以外的卡")]),
+           ("activated", "效果范围", "choice", [("", "包括永续效果"), ("yes", "仅发动的效果")]),
+           ("range", "这张卡在哪里时适用", "multi", RANGES)],
+          [("condition", "适用条件（可空）", "cond", 1)],
+          show=lambda n: "抗性：不受%s%s%s影响" % ({"opp": "对方的", "other": "这张卡以外的"}.get(n["against"], ""),
+                                               _opt(KINDS, n["kind"]), "发动的效果" if n["activated"] == "yes" else "效果"),
+          hint="按效果本身的卡种判断。可以只勾魔法，也可以同时勾选怪兽与陷阱。"),
     Block("destroy_replace", "hat", "效果", "代替破坏",
           [("mode", "保护谁", "choice", [("self", "这张卡"), ("others", "自己场上这样的卡（下面的槽）")]),
            ("range", "这张卡在哪里时有效", "multi", RANGES), ("limit", "次数", "choice", [("", "不限"), ("card", "1回合1次")])],
@@ -390,9 +431,9 @@ _add(
           show=lambda n: "特殊召唤%s%s" % ("（对方场上）" if n.get("to") == "opp" else "",
                                      "（%s）" % _opt(SS_POSITIONS, n["position"]) if n.get("position", "faceup") != "faceup" else ""),
           hint="Duel.SpecialSummon"),
-    Block("place", "stmt", "动作", "放置到场上", [("where", "放到", "choice", PLACE_ZONES)], [("cards", "哪些卡", "cards", 1)],
-          show=lambda n: "在自己的%s表侧表示放置" % _opt(PLACE_ZONES, n["where"]),
-          hint="Duel.MoveToField：「从卡组把1张永续魔法卡在自己场上表侧表示放置」"),
+    Block("place", "stmt", "动作", "放置到场上", [("where", "放置方式", "choice", PLACE_ZONES), ("to", "放到谁场上", "choice", PLAYERS)],
+          [("cards", "哪些卡", "cards", 1)], show=lambda n: _opt(PLACE_ZONES, n["where"]) + "：表侧放置",
+          hint="把怪兽放到后场时选择「当作永续魔法」或「当作永续陷阱」。后场效果的位置选魔法与陷阱区域。"),
     Block("fusion_summon", "stmt", "动作", "融合召唤", [("mats", "素材从哪里", "choice", FUSION_MATS)],
           [("filter", "融合怪兽要满足（可以空着）", "filter", 0)],
           show=lambda n: "用%s的怪兽作为素材融合召唤" % _opt(FUSION_MATS, n["mats"]),
@@ -418,7 +459,8 @@ _add(
           [("count_n", "几个（算出来的，可以空着）", "number", 1), ("cards", "哪只超量怪兽的（空着是这张卡）", "cards", 1)],
           show=lambda n: "取除这张卡的 %d 个超量素材" % n["count"], hint="RemoveOverlayCard"),
     Block("add_counter", "stmt", "动作", "放置指示物", [("counter", "指示物编号", "counter", "0x1"), ("count", "几个", "int", 1),
-                                                  ("max", "这张卡最多放几个（0 为不限）", "int", 0)],
+                                                  ("max", "这张卡最多放几个（0 为不限）", "int", 0),
+           ("permit", "放置许可", "choice", [("existing", "遵循目标已有的许可"), ("grant", "让所选表侧卡也能承载这种指示物")])],
           [("cards", "放在哪张卡上", "cards", 1), ("count_n", "几个（算出来的，可以空着）", "number", 1)],
           show=lambda n: "放置 %d 个%s" % (n["count"], n["counter_text"]), hint="AddCounter"),
     Block("remove_counter", "stmt", "动作", "取除指示物",
@@ -427,13 +469,14 @@ _add(
           [("count_n", "几个（算出来的，可以空着）", "number", 1)],
           show=lambda n: "取除这张卡的 %d 个%s" % (n["count"], n["counter_text"]), hint="RemoveCounter（代价）"),
     Block("create_token", "stmt", "动作", "特殊召唤衍生物",
-          [("name", "名字", "text", "衍生物"), ("count", "几只", "int", 1),
+          [("source", "衍生物来源", "choice", [("pack", "本包"), ("official", "MDPro3 内置"), ("inline", "随本卡创建")]),
+           ("code", "衍生物卡号", "int", 0), ("name", "名称", "text", "衍生物"), ("count", "几只", "int", 1),
            ("race", "种族", "choice", RACES), ("attribute", "属性", "choice", ATTRIBUTES), ("level", "等级", "int", 1),
            ("atk", "攻击力", "int", 0), ("def", "守备力", "int", 0),
            ("position", "表示形式", "choice", [("defense", "守备表示"), ("attack", "攻击表示")])],
           [("count_n", "几只（算出来的，可以空着）", "number", 1)],
-          show=lambda n: "特殊召唤 %d 只「%s」" % (n["count"], n["name"]),
-          hint="DIY 衍生物的卡片数据在导出时自动生成（卡号接在这张卡后面）"),
+          show=lambda n: "特殊召唤 %d 只%s" % (n.get("count", 1), token_label(n)),
+          hint="点「新建」填写衍生物资料即可召唤；卡号自动分配，卡图可选。也可以查找本包或 MDPro3 内置的衍生物。"),
     Block("negate_activation", "stmt", "动作", "那个发动无效", hint="Duel.NegateActivation"),
     Block("negate_effect", "stmt", "动作", "那个效果无效", hint="Duel.NegateEffect"),
     Block("change_chain_target", "stmt", "动作", "那个效果的对象转移", slots=[("cards", "转移给哪张卡", "cards", 1)],
@@ -534,14 +577,20 @@ _add(
 
 # ---------------------------------------------------------------- 控制
 _add(
-    Block("select", "stmt", "控制", "让玩家选卡",
+    Block("select", "stmt", "控制", "让玩家选卡（可选卡名、属性各异）",
           [("player", "谁选", "choice", PLAYERS), ("count", "选几张", "int", 1), ("as", "记作", "text", "A"),
-           ("upto", "张数", "choice", UPTO), ("different", "卡名", "choice", DIFFERENT),
+           ("upto", "张数", "choice", UPTO), ("different", "所选卡之间", "choice", DIFFERENT),
            ("sum", "按等级合计选", "choice", [("", "不按合计"), ("level_eq", "等级合计正好是下面的数值")])],
           [("source", "从哪些卡里选", "cards", 1, ("all", "pick", *RELATIONS)), ("count_n", "张数（算出来的，可以空着）", "number", 1),
            ("sum_n", "等级合计（按合计选时用）", "number", 1)],
-          show=lambda n: "让%s选 %d 张，记作 %s" % (_opt(PLAYERS, n["player"]), n["count"], n["as"]),
+          show=lambda n: "让%s选%s %d 张，记作 %s" % (_opt(PLAYERS, n["player"]), distinct_text(n), n["count"], n["as"]),
           hint="处理时选卡（不是取对象）：Duel.SelectMatchingCard"),
+    Block("select_each", "stmt", "控制", "按条件各选一张",
+          [("player", "谁选", "choice", PLAYERS), ("as", "记作", "text", "A")],
+          [("source", "从哪些卡里选", "cards", 1, ("all", *RELATIONS)),
+           ("requirements", "每项各选一张（按顺序添加卡片条件）", "filter", 0)],
+          show=lambda n: "让%s按条件各选一张，记作 %s" % (_opt(PLAYERS, n["player"]), n["as"]),
+          hint="例如光属性和龙族各选一只。一只光属性龙族不能同时占两个名额。"),
     Block("if", "stmt", "控制", "如果", slots=[("cond", "条件", "cond", 1), ("then", "那么", "stmt", 0),
                                               ("else", "否则", "stmt", 0)]),
     Block("after", "stmt", "控制", "那之后",
@@ -582,8 +631,9 @@ _add(
           [("cond", "能选的条件（不需要可以空着）", "cond", 1), ("target", "这个分支的对象", "target", 0), ("operation", "这个分支的处理", "stmt", 0)],
           show=lambda n: "●%s" % n["text"], hint="发动时选好分支，分类和对象按选到的分支设置；Duel.SelectOption 写在 Target 里"),
     Block("take_target", "target", "控制", "取对象",
-          [("count", "几张", "int", 1), ("as", "记作", "text", "T")], [("source", "从哪些卡里取", "cards", 1, ("all",))],
-          show=lambda n: "取 %d 张作为对象，记作 %s" % (n["count"], n["as"]),
+          [("count", "几张", "int", 1), ("as", "记作", "text", "T"), ("different", "所选卡之间", "choice", DIFFERENT)],
+          [("source", "从哪些卡里取", "cards", 1, ("all",))],
+          show=lambda n: "取%s %d 张作为对象，记作 %s" % (distinct_text(n), n["count"], n["as"]),
           hint="只能放在效果的「对象」槽：Duel.SelectTarget；处理里用「对象」积木"),
 )
 
@@ -595,11 +645,11 @@ _add(
     Block("all", "cards", "卡片", "全部",
           [("who", "谁的", "choice", WHO), ("where", "在哪", "multi", ZONES)], [("filter", "什么样的卡", "filter", 0)],
           show=lambda n: "全部：%s%s的卡" % (_opt(WHO, n["who"]), _opt(ZONES, n["where"])), hint="Duel.GetMatchingGroup"),
-    Block("pick", "cards", "卡片", "选几张",
+    Block("pick", "cards", "卡片", "选几张（可选卡名、属性各异）",
           [("who", "谁的", "choice", WHO), ("where", "在哪", "multi", ZONES), ("count", "几张", "int", 1),
-           ("upto", "张数", "choice", UPTO), ("different", "卡名", "choice", DIFFERENT)],
+           ("upto", "张数", "choice", UPTO), ("different", "所选卡之间", "choice", DIFFERENT)],
           [("filter", "什么样的卡", "filter", 0), ("count_n", "张数（算出来的，可以空着）", "number", 1)],
-          show=lambda n: "选 %d 张：%s%s的卡" % (n["count"], _opt(WHO, n["who"]), _opt(ZONES, n["where"])),
+          show=lambda n: "选%s %d 张：%s%s的卡" % (distinct_text(n), n["count"], _opt(WHO, n["who"]), _opt(ZONES, n["where"])),
           hint="处理时（代价里是支付时）由自己选：Duel.SelectMatchingCard"),
     Block("var", "cards", "卡片", "记下的卡", [("name", "名字", "text", "A")], show=lambda n: "记下的卡 %s" % n["name"]),
     Block("operated", "cards", "卡片", "刚才处理的卡", slots=[("filter", "只要其中这样的卡（可以空着）", "filter", 0)],
@@ -774,8 +824,10 @@ _add(
           hint="GetCounter"),
     Block("sum_of", "number", "数值", "合计", [("stat", "合计什么", "choice", STATS)], [("cards", "哪些卡", "cards", 1)],
           show=lambda n: "%s的合计" % _opt(STATS, n["stat"]), hint="Group.GetSum"),
-    Block("name_kinds", "number", "数值", "卡名的种类数", slots=[("cards", "哪些卡", "cards", 1)],
-          hint="GetClassCount(Card.GetCode)：「卡名不同的卡的数量」"),
+    Block("name_kinds", "number", "数值", "不同卡名、属性等的种类数",
+          [("property", "按哪一项计数", "choice", [(key, spec[0]) for key, spec in DISTINCT.items()])],
+          [("cards", "哪些卡", "cards", 1)], show=lambda n: DISTINCT[n.get("property", "yes")][0] + "的种类数",
+          hint="每种只计一次，可以统计一组卡有几种不同的属性。"),
     Block("base_atk_of", "number", "数值", "原本攻击力", slots=[("card", "哪张卡", "cards", 1)],
           show=lambda n: "原本攻击力（某张卡）", hint="GetBaseAttack"),
     Block("base_def_of", "number", "数值", "原本守备力", slots=[("card", "哪张卡", "cards", 1)],
@@ -784,6 +836,9 @@ _add(
           show=lambda n: "%s的基本分" % _opt(PLAYERS, n["player"])),
     Block("math", "number", "数值", "加减乘除", [("op", "运算", "choice", [("+", "+"), ("-", "−"), ("*", "×"), ("//", "÷（取整）")])],
           [("left", "左边", "number", 1), ("right", "右边", "number", 1)], show=lambda n: "计算：左边 %s 右边" % n["op"]),
+    Block("as_backrow", "cond", "条件", "这张怪兽在后场当作永续魔法或陷阱",
+          [("kind", "当作", "choice", BACKROW_TYPES)], show=lambda n: "这张卡当作" + _opt(BACKROW_TYPES, n["kind"]),
+          hint="接到发动条件或永续效果的条件，同时把该效果的位置选为魔法与陷阱区域。"),
     Block("compare", "cond", "条件", "比较", [("op", "比较", "choice", CMPS)],
           [("left", "左边", "number", 1), ("right", "右边", "number", 1)],
           show=lambda n: "比较：左边 %s 右边" % _opt(CMPS, n["op"])),
@@ -878,6 +933,14 @@ _add(
           [("state", "检查状态", "choice", choices(CARD_STATES))], show=lambda n: CARD_STATES[n["state"]][0]),
     Block("f_card_owner", "filter", "卡片条件", "卡片原本属于哪位玩家", [("who", "持有者", "choice", PLAYERS)],
           hint="GetOwner，即使卡片的控制权发生转移，持有者仍可单独判断"),
+    Block("f_listed_material", "filter", "卡片条件", "素材栏明确记载了这张卡名",
+          [("code", "素材卡号", "int", 0), ("name", "素材卡名（读句子用）", "text", "")],
+          show=lambda n: "以「%s」为列名素材" % (n.get("name") or n["code"]), hint="aux.IsMaterialListCode"),
+    Block("f_link_zone", "filter", "卡片条件", "在指定怪兽的连接箭头所指区域",
+          [("when", "检查哪个位置", "choice", [("now", "现在的位置"), ("previous", "移动前的位置")])],
+          [("card", "哪只怪兽的箭头（默认这张卡）", "cards", 1)],
+          show=lambda n: ("移动前" if n["when"] == "previous" else "现在") + "在箭头所指的怪兽区",
+          hint="GetLinkedZone 同时考虑双方怪兽区域；检查移动前的位置时使用原控制者。"),
     Block("f_reason_handler", "filter", "卡片条件", "造成这张卡变化的效果来自哪张卡",
           slots=[("filter", "原因效果的持有卡需满足", "filter", 0)], hint="GetReasonEffect，可按字段、卡名等筛选"),
     Block("event_effect_from", "cond", "条件", "引发当前事件的效果来自哪张卡",
@@ -894,6 +957,11 @@ KIND_ZH = {"hat": "效果", "stmt": "语句", "cards": "卡片", "number": "数�
 
 def new(key, **values):
     """新建一块积木（JSON 节点），values 覆盖默认选项。"""
+    if key == "summon_pack_token":
+        key, values = "create_token", dict(values, source="pack")
+    elif key == "create_token" and "source" not in values and not values.get("code") and any(
+            k in values for k in ("name", "race", "attribute", "level", "atk", "def", "def_")):
+        values["source"] = "inline"
     node = BLOCKS[key].defaults()
     if key == "ls_program" and "body" not in values:
         from .script import parse

@@ -81,6 +81,9 @@ class Operations:
         )
         definitions += self._modifications(mode_ids, uid)
         definitions += (
+            Operation("get_pack_resources", "按名或卡号查本包卡片、附属衍生物、指示物及 MDPro3 内置衍生物。cards 中 token 为真的条目用 source=pack，official_tokens 用 source=official。", "read",
+                _schema({"card_uid": uid, "query": {"type": "string", "maxLength": 100},
+                         "limit": {"type": "integer", "minimum": 1, "maximum": 100}}), self.sandbox.resources),
             Operation("write_test_scenario", "为一个编号效果写入一个意图情景（布场、选择意图、预期）；不写select/yes/no。与积木同批预览/撤销，失败反例改弱须玩家确认。", "modify",
                 _schema({"scenario": {"type": "object"}, "card_uid": uid}, ("scenario",)), self.sandbox.write),
             Operation("run_sandbox_test", "运行一个编号效果的已写情景，可选单个scenario_id；异步、可停止。返回断言证据、当前提问/可选项及未到达断言，不会把缺项当通过。", "modify",
@@ -206,13 +209,14 @@ class Operations:
             mode = card_context.active_mode(self.app)
             if mode["id"] not in ("fc", "back", "past"):
                 document = plan.working_document(card_uid)
-                return {"card_uid": card_uid, "mode": mode, "candidate": True, "test_progress": self.sandbox.progress(document),
+                return {"card_uid": card_uid, "mode": mode, "candidate": True, "test_progress": self.sandbox.progress(document, lambda: plan.pack_for(card_uid)),
                         "fields": self.changes.access.values(document, mode["id"])}
         tab = self._find(card_uid)[2] if card_uid else None
         result = card_context.snapshot(self.app, tab)
         target = tab or card_context.current(self.app)[0]
         if target is not None:
-            result["test_progress"] = self.sandbox.progress(dict(target, data=self.changes.project.data(target)))
+            pi = self._find(target["_card_uid"])[0]
+            result["test_progress"] = self.sandbox.progress(dict(target, data=self.changes.project.data(target)), self._manager().packs[pi])
         return result
 
     def _switch_mode(self, mode):

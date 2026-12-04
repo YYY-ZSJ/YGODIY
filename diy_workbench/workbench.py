@@ -8,11 +8,9 @@
 
 from collections import Counter
 import os
-import shutil
 import threading
 import traceback
 import uuid
-import zipfile
 
 from PyQt5.QtCore import QTimer, Qt, QUrl
 from PyQt5.QtGui import QDesktopServices, QResizeEvent
@@ -77,6 +75,7 @@ class Workbench:
         self._last_check = {}            # 卡片 uid → 沙盒检查结果文字
         self._script_findings = []       # 脚本页的静态检查结果，和沙盒结果一起显示
         self.focus = False               # 专注模式：隐藏卡图，地方都给积木
+        self._number_indexes = {}
         self._known = {}                 # 卡包装进去的文件名 → MDPro3 里已有的卡号 {卡号: 谁占用}
         self._setcodes = {}              # 卡包装进去的文件名 → 别的扩展包用掉的字段 {编号: (名字, 来源)}
         self._known_busy = set()
@@ -100,6 +99,7 @@ class Workbench:
         self.tabs.addTab(self.card_page, "卡面")
         self.tabs.addTab(self.pack_page, "卡包")
         self.code_page = CodePage()
+        self._installed_revision = 0
         self.installed_page = InstalledPage()
         self.tabs.addTab(self.code_page, "脚本")
         self.tabs.addTab(self.installed_page, "已安装")
@@ -112,6 +112,8 @@ class Workbench:
         self.counters = CounterManager(self)
         self.field_editor = SetcodeEditor(self)
         ep, pp = self.effect_page, self.pack_page
+        from .token_manager import TokenManager
+        self.tokens = TokenManager(self)
         ep.changed.connect(self._effect_changed)
         ep.editor.guide_requested.connect(self.app.open_block_guide)
         from . import script_import
@@ -328,15 +330,21 @@ class Workbench:
         settings = store.pack_diy(pack)
         tab_now, _ = self.current()
         known = self.known_codes(pack)               # None：还在后台读
-        codes = Counter(store.card_code(t.get("data") or {}) for t in pack.get("tabs", []))
+        from . import pack_cards, project_numbers
+        from ygopack.number_index import NumberIndex
+        other = project_numbers.add_other_packs(NumberIndex(), self.manager().packs, pack)
+        if known is not None:
+            known = {**other.cards, **known}
+        codes = Counter(code for code, _ in pack_cards.resources(pack))
         tabs = tuple(pack.get("tabs", []))
         counter_names = self.counters.labels(pack)
         self.pack_page.show_pack(pack.get("title", ""), settings, tabs, self._target_text(),
-                                 self._code_status(settings, len(tabs), known), self._setname_conflicts(pack, settings),
+                                 self._code_status(settings, tabs, known), self._setname_conflicts(pack, settings, other),
                                  row_at=lambda index: self._pack_row(tabs[index], tab_now, settings, known, codes, counter_names),
                                  fields_ready=known is not None)
 
         self.counters.show_pack(selected_counter)
+        self.tokens.show_pack()
 
     def _pack_row(self, tab, tab_now, settings, known, codes, counter_names=None):
         res = store.generate(tab, counter_names)
@@ -364,26 +372,40 @@ class Workbench:
         return (rec["code"] or "（无）", rec["name"], kind, names, effects, text, check, tab is tab_now,
                 code_problem)
 
-    def _code_status(self, settings, count, known):
+    def _code_status(self, settings, tabs, known):
         """卡号段核查：按「从……起，每张间隔……」分配的卡号，在 MDPro3 里有没有被占用。"""
         from .pack_page import GREEN, GREY, RED
         if known is None:
             return "正在核查 MDPro3 里已有的卡号……", GREY
         if not known:
             return "没有找到 MDPro3 的卡片数据，没法核查卡号有没有被占用", GREY
-        start, step, n = settings["code_start"], settings["code_step"], max(count, 1)
-        taken = [start + i * step for i in range(n) if start + i * step in known]
+        start, step, n = settings["code_start"], settings["code_step"], max(len(tabs), 1)
+        reserved = {store.card_code(doc["data"]) for doc in settings.get("tokens", ())}
+        for code in reserved:
+            if code in known:
+                return "附属衍生物卡号 %d 已被%s占用，可在「衍生物」页修改。" % (code, known[code]), RED
+        try:
+            proposed = store.assign_codes(tabs, start, step, reserved)
+        except ValueError as error:
+            return str(error), RED
+        from ygopack.cardinfo import token_records
+        taken = []
+        for tab, code in proposed:
+            diy = tab.get("diy") or {}
+            generated = token_records(diy.get("blocks") or diy.get("effect"), code)
+            taken.extend(n for n in (code, *(r["code"] for r in generated)) if n in known)
         if taken:
-            free = store.free_code_start(start, step, n, known)
-            return ("× 卡号 %s 已被%s占用，不能用。可以改成从 %d 起，再点「按顺序重新分配」"
-                    % ("、".join(str(c) for c in taken[:3]) + ("等" if len(taken) > 3 else ""), known[taken[0]], free), RED)
+            return ("卡号 %d 已被%s占用。「按顺序重新分配」会跳过已占用的卡号。"
+                    % (taken[0], known[taken[0]]), RED)
         return "√ 从 %d 起的 %d 个卡号在 MDPro3 里都没有被占用，可以用" % (start, n), GREEN
 
     def known_codes(self, pack):
         """MDPro3 里已有的卡号（官方卡 + 已装的别的扩展包）；第一次在后台读，读完刷新。没读完时返回 None。"""
-        from ygopack.expansion_index import installed_index
+        from ygopack.expansion_index import installed_numbers
+        from ygopack.install import own_filename
         stem = self._stem(pack)
         generation = self._index_generation
+        owner = (pack.get("diy") or {}).get("project_id")
         if stem in self._known:
             return self._known[stem]
         if stem not in self._known_busy:
@@ -391,15 +413,18 @@ class Workbench:
 
             def work():
                 from ygopack import mdpro3
-                md_dir, _ = mdpro3.find_mdpro3()
                 target, _ = mdpro3.expansions_dir()
-                return installed_index(md_dir, target, stem, include_counters=True)
+                md_dir = mdpro3.target_game(target)
+                return installed_numbers(md_dir, target, own_filename(target, stem, owner))
 
             def done(value, error):
                 if generation != self._index_generation:
                     return
                 self._known_busy.discard(stem)
-                codes, setcodes, counters = value if value and not error else ({}, {}, {})
+                from ygopack.number_index import NumberIndex
+                index = value if value and not error else NumberIndex()
+                codes, setcodes, counters = index.cards, index.labels(index.setnames), index.labels(index.counters)
+                self._number_indexes[stem] = index
                 self.counters.installed[stem] = counters
                 self._known[stem] = codes
                 self._setcodes[stem] = setcodes
@@ -424,47 +449,35 @@ class Workbench:
         official = {c for c, _, _ in self.official()}
         return {c: v for c, v in self._setcodes.get(self._stem(pack), {}).items() if c not in official}
 
-    def _setname_conflicts(self, pack, settings):
+    def _setname_conflicts(self, pack, settings, other):
         """自己的字段编号和官方字段、别的扩展包的字段撞了：{编号: 说明}。"""
-        others = {}
-        for c, (name, source) in self.diy_setnames(pack).items():
-            if not others.get(int(c, 16) & 0xfff, ("",))[0]:
-                others[int(c, 16) & 0xfff] = (name, source)
-        official = {int(c, 16) & 0xfff: zh for c, zh, _ in self.official()}
-        out = {}
-        own_by_base = {}
-        for code, local_name in settings["setnames"].items():
-            base = int(code, 16) & 0xfff
-            own_by_base.setdefault(base, []).append((code, local_name))
-            if base in official:
-                out[code] = "编号和官方字段「%s」撞了，换一个" % official[base]
-            elif base in others:
-                name, source = others[base]
-                out[code] = "编号和%s的%s撞了，换一个" % (source, "字段「%s」" % name if name else "字段")
-        for other_code, other_name, title in self._other_project_fields(pack):
-            for code, name in own_by_base.get(int(other_code, 16) & 0xfff, ()):
-                if other_name != name:
-                    out.setdefault(code, "与项目卡包「%s」的字段「%s」共用编号；两份定义分别保存" % (title, other_name))
-        return out
+        conflicts = other.name_conflicts(settings["setnames"])
+        installed = self._number_indexes.get(self._stem(pack))
+        if installed is not None:
+            conflicts.update(installed.name_conflicts(settings["setnames"]))
+        return conflicts
 
-    def _taken_setcodes(self, pack):
-        """新建字段要避开的编号：官方字段 + 别的扩展包用掉的。"""
-        return ([int(c, 16) for c, _, _ in self.official()] + [int(c, 16) for c in self.diy_setnames(pack)]
-                + [int(code, 16) for code, _, _ in self._other_project_fields(pack)])
+    def _external_numbers(self, pack):
+        from .project_numbers import external
+        return external(pack, self.manager().packs, self._stem(pack), strict=True)
 
-    def _other_project_fields(self, pack):
-        for other in self.manager().packs:
-            if other is not pack:
-                for code, name in store.pack_diy(other)["setnames"].items():
-                    yield code, name, other.get("title", "")
+    def _taken_setcodes(self, pack, index=None):
+        from .project_numbers import documents, field_refs
+        occupied = set((index or self._external_numbers(pack)).setnames)
+        owned = {int(code, 16) & 0xfff for code in store.pack_diy(pack)["setnames"]}
+        for doc in documents(pack):
+            occupied.update(code for code in field_refs(doc) if int(code, 16) & 0xfff not in owned)
+        return [int(code, 16) for code in occupied]
 
     def _invalidate_index(self):
         self._index_generation += 1
         self._known_busy.clear()
         self._known.clear()
+        self._number_indexes.clear()
         self._setcodes.clear()
         self.counters.installed.clear()
         self.counters.official = None
+        self.tokens.official = None
 
     def _recheck(self):
         """重新读一遍 MDPro3 里已有的卡号和字段（刚往扩展目录里放了别的卡包时用）。"""
@@ -603,7 +616,27 @@ class Workbench:
             return
         tab_now, _ = self.current()
         editor = getattr(self.app, "otcg_widget", None)
-        for tab, code in store.assign_codes(tabs, settings["code_start"], settings["code_step"]):
+        from . import pack_cards
+        from .import_numbers import rewrite_cards, check_script_renumber
+        try:
+            reserved = self._external_numbers(pack).cards.keys() | pack_cards.index({"tabs": store.pack_tokens(pack)}).keys()
+            assigned = store.assign_codes(tabs, settings["code_start"], settings["code_step"], reserved)
+        except (ValueError, OSError) as error:
+            QMessageBox.warning(self.panel, "分配卡号", str(error))
+            return
+        new_codes = {id(card): code for card, code in assigned}
+        changes = {}
+        for old_code, entry in pack_cards.resources(pack):
+            owner = entry.get("card") or entry.get("owner")
+            if old_code and id(owner) in new_codes and new_codes[id(owner)] + entry.get("ordinal", 0) != old_code:
+                changes[old_code] = (new_codes[id(owner)] + entry.get("ordinal", 0), entry["name"])
+        try:
+            check_script_renumber(pack, changes)
+        except ValueError as error:
+            QMessageBox.warning(self.panel, "请先核对脚本", str(error))
+            return
+        rewrite_cards(pack, changes)
+        for tab, code in assigned:
             if tab is tab_now and editor is not None:
                 editor.card_pass_edit.setText(str(code))   # 当前卡走编辑器，保存快照时不会被冲掉
             else:
@@ -659,7 +692,7 @@ class Workbench:
         return self._core
 
     def _check_current(self):
-        tab, _ = self.current()
+        tab, pack = self.current()
         if tab is None or self._busy:
             return
         result = store.generate(tab)
@@ -670,17 +703,23 @@ class Workbench:
         rec["code"] = rec["code"] or 100000000    # 还没卡号也能检查
         lua = result.lua.encode("utf-8")
         uid = tab.get("_card_uid")
+        from .pack_cards import with_inputs
+        inputs = with_inputs(tab, pack, [{}]).get("_pack_inputs", {})
         self._busy = True
 
         def work():
             from sandbox.probe import load_check
+            from sandbox.fixtures import install_pack_inputs
+            from ygopack.cardinfo import referenced_tokens
             from ygopack.cardinfo import token_records
             with self._core_lock:
                 core = self.core()
+                core.overrides = {}
+                install_pack_inputs(core, inputs, referenced_tokens(result.model), referenced_tokens(result.model, "official"))
                 core.add_card(rec)
                 for token in token_records(result.model, rec["code"]):    # DIY 衍生物
                     core.add_card(token)
-                return load_check(core, rec["code"], lua)
+                return load_check(core, rec["code"], lua, companions=core.overrides)
 
         def done(value, error):
             self._busy = False
@@ -806,6 +845,12 @@ class Workbench:
 
     # ------------------------------------------------------------ 导入导出
 
+    def _ensure_pack_id(self, pack):
+        settings = pack.setdefault("diy", {})
+        if not settings.get("project_id"):
+            settings["project_id"] = uuid.uuid4().hex
+            self.manager()._request_write_state()
+
     def _assets(self):
         from card_tabs import _card_tabs_asset_dir
         return _card_tabs_asset_dir()
@@ -835,10 +880,14 @@ class Workbench:
         if ext not in (".cdb", ".ypk", transfer.EXTENSION):
             ext = ".cdb" if "*.cdb" in chosen else ".ypk" if "*.ypk" in chosen else transfer.EXTENSION
             path += ext
+        from .token_catalog import single_pack
+        if not single:
+            self._ensure_pack_id(pack)
+        scope = single_pack(pack, tab, title) if single else pack
         if ext in (".cdb", ".ypk"):
-            self._export(False, {"title": title, "tabs": [tab] if single else pack["tabs"], "diy": pack.get("diy") or {}}, path)
+            self._export(False, scope, path)
             return
-        transfer.export_file(path, "card" if single else "pack", title, [tab] if single else pack.get("tabs", []), pack.get("diy"), self._assets())
+        transfer.export_file(path, "card" if single else "pack", title, scope["tabs"], scope.get("diy"), self._assets())
         self.pack_page.show_results([("√", "已导出到 %s" % path)], "导出完成", True)
 
     def _export_text(self, title, tabs):
@@ -865,7 +914,7 @@ class Workbench:
             if error:
                 QMessageBox.warning(self.panel, "导入失败", "这个文件读不出来：" + error.strip().splitlines()[-1])
                 return
-            if result["kind"] == "card" and not any(pack is target for pack in self.manager().packs):
+            if (result["kind"] == "card" or not result["tabs"]) and not any(pack is target for pack in self.manager().packs):
                 QMessageBox.warning(self.panel, "导入失败", "读取期间目标卡包已被删除。")
                 return
             self.import_result(project, result, target)
@@ -874,28 +923,20 @@ class Workbench:
 
     def import_result(self, project, result, target=None):
         """卡片加进当前卡包，卡包文件新建一个卡包；导入后切到导入的第一张卡。"""
+        from .pack_import import apply
         project.flush()
-        tabs = result["tabs"]
-        counter_notes = []
-        if result["kind"] == "card":
-            pack = target if target is not None else self.current()[1]
-            from .counter_catalog import import_card_names
-            incoming = (result.get("diy") or {}).get("counters")
-            if incoming:
-                counter_notes = import_card_names(pack, incoming, tabs, self.counters.external(pack))
-            for tab in tabs:
-                project.insert({"kind": "card", "pack_id": project.pack_id(pack), "document": tab, "images": {}})
-        else:
-            pack = {"title": result["title"], "current_index": 0, "tabs": tabs}
-            if result["diy"]:
-                pack["diy"] = result["diy"]
-            project.insert({"kind": "pack", "id": uuid.uuid4().hex, "document": pack, "images": {}})
-        project.refresh(pack, tabs[0])
-        conflicts = self._setname_conflicts(pack, store.pack_diy(pack))
-        lines = [("√", "导入了 %d 张卡" % len(tabs))]
-        lines.extend(("!", "%s：%s" % pair) for pair in conflicts.items())
-        lines.extend(("!", note) for note in counter_notes)
-        self.pack_page.show_results(lines, "导入完成", True)
+        try:
+            tabs, attached, notes, conflicts = apply(self, project, result, target if target is not None else self.current()[1])
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self.panel, "导入失败", str(error))
+            return
+        if not tabs:
+            self.tabs.setCurrentWidget(self.pack_page)
+            self.pack_page.name_tabs.setCurrentWidget(self.pack_page.token_list)
+        lines = [("√", "导入了 %d 张卡、%d 种附属衍生物" % (len(tabs), len(attached)))]
+        lines.extend(("!", message) for message in notes)
+        lines.extend(("×", message) for message in conflicts)
+        self.pack_page.show_results(lines, "已作为草稿导入，安装前请解决编号冲突" if conflicts else "导入完成", not conflicts)
         self.refresh()
 
     # ------------------------------------------------------------ 已安装
@@ -907,14 +948,23 @@ class Workbench:
     def _refresh_installed(self):
         from . import transfer
         from ygopack import expansion, mdpro3
+        from ygopack.install import installed_problems
         target, note = mdpro3.expansions_dir()
+        self._installed_revision += 1
+        revision = self._installed_revision
+
+        def scan():
+            issues = installed_problems(mdpro3.target_game(target), target) if target else []
+            return expansion.list_packs(target), transfer.recycled(self._recycle_folder()), issues
 
         def done(value, error):
-            rows, recycled = value or ([], [])
-            self.installed_page.show_packs(target or note, rows)
+            if revision != self._installed_revision:
+                return
+            rows, recycled, issues = value or ([], [], [error.strip().splitlines()[-1]] if error else [])
+            self.installed_page.show_packs(target or note, rows, issues)
             self.installed_page.show_bin(recycled)
 
-        self._run_async(lambda: (expansion.list_packs(target), transfer.recycled(self._recycle_folder())), done)
+        self._run_async(scan, done)
 
     def _open_expansions(self):
         from ygopack import mdpro3
@@ -942,7 +992,7 @@ class Workbench:
         try:
             if not target:
                 raise ValueError(note)
-            transfer.restore(path, target)
+            transfer.restore(path, target, mdpro3.target_game(target))
         except (OSError, ValueError) as error:
             QMessageBox.warning(self.panel, "恢复失败", str(error))
             return
@@ -984,7 +1034,9 @@ class Workbench:
                 save_to += ".cdb" if "*.cdb" in chosen else ".ypk"
             if not save_to:
                 return
-        from ygopack import build as ypbuild, mdpro3
+        from ygopack import mdpro3
+        if any(existing is pack for existing in m.packs):
+            self._ensure_pack_id(pack)
         manifest = store.manifest(pack, pack.get("tabs", []))
         try:
             from card_tabs import _card_tabs_asset_dir
@@ -997,44 +1049,14 @@ class Workbench:
         database_only = bool(save_to and save_to.lower().endswith(".cdb"))
         self.pack_page.show_results([("…", "正在写入卡片数据库……" if database_only else "正在导出并在测试沙盒里验证……")])
 
-        def work():
-            lines = []
-            if database_only:
-                out, report = ypbuild.build_manifest(manifest, out_dir, out_dir, assets, database_path=save_to)
-                lines = [("×" if level == "错误" else "!", (card + "：" if card else "") + message)
-                         for level, card, message in report.items]
-                return bool(out), lines, ("已导出卡片数据库到 " + save_to if out else "数据库导出失败"), False
-            md_dir, _ = mdpro3.find_mdpro3()
-            target, note = mdpro3.expansions_dir()
-            stem = "ygodiy-" + ypbuild.slug(manifest["name"]) + ".ypk"
-            known = ypbuild.known_codes(md_dir, skip_file=stem, expansions=target)
-            out, report = ypbuild.build_manifest(manifest, out_dir, out_dir, assets, known)
-            for level, card, text in report.items:
-                lines.append(("×" if level == "错误" else "!", ("%s：%s" % (card, text)) if card else text))
-            if not out:
-                if any("已被" in text for _, _, text in report.items):
-                    diy = store.pack_diy(pack)
-                    free = store.free_code_start(diy["code_start"], diy["code_step"], len(manifest["cards"]), known)
-                    lines.append(("!", "卡号和已有的卡冲突：可以在「卡包设置」把卡号起点改成 %d，再点「按顺序重新分配」" % free))
-                return False, lines, "有错误，没有导出。改好后再点一次。", False
+        def verify_file(out):
             from ygopack.verify import verify
             with self._core_lock:
-                ok, vlines = verify(out, (), self.core())
-            lines.extend(_verify_lines(vlines))
-            if not ok and not marks:
-                return False, lines, "测试沙盒验证没有通过，没有安装。", True
-            if marks:
-                ypbuild.mark_unverified(out, marks)
-                lines.append(("!", "卡包已标记「未通过验证」"))
-            if save_to:
-                shutil.copyfile(out, save_to)
-                return True, lines, "已导出到 %s" % save_to, False
-            if not target:
-                return False, lines, "导出了，但不能安装：%s（卡包在 %s）" % (note, out), False
-            os.makedirs(target, exist_ok=True)
-            dest = os.path.join(target, os.path.basename(out))
-            shutil.copyfile(out, dest)
-            return True, lines, "已装进 %s · 重启 MDPro3 后生效" % dest, False
+                return verify(out, (), self.core())
+
+        def work():
+            from .pack_export import write
+            return write(manifest, out_dir, assets, save_to, marks, verify_file, _verify_lines)
 
         def done(value, error):
             self._busy = False

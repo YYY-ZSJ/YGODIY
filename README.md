@@ -1,18 +1,25 @@
 # YGODIY
 
-YGODIY 4.1.0 是一款游戏王 DIY 桌面工具。你可以制作卡面、用积木拼效果、生成 Lua 脚本，随后在 MDPro3 中试牌。第一次接触游戏王或编程，可以从「积木入门」开始。
+YGODIY 4.2 是一款游戏王 DIY 桌面工具。你可以制作卡面、用积木拼效果、生成 Lua 脚本，随后在 MDPro3 中试牌。第一次接触游戏王或编程，可以从「积木入门」开始。
 
 > 本项目是玩家自制的非官方工具，与 Konami 及游戏王官方没有任何关系。
 
+## 4.2 更新
+
+- 做效果时，可以要求选出的卡卡名各不相同或属性各不相同，也可以分别设置对怪兽、魔法、陷阱效果的抗性。
+- 在卡包的「衍生物」页或「特殊召唤衍生物」积木里可以创建、查找和修改衍生物。多张卡能引用同一只衍生物，导出时会把它一起带进卡包。
+- 导入卡包时会检查卡号、衍生物、字段和指示物编号。安装前会再次对照目标目录里的扩展包，并提示冲突来源。
+- 怪兽的攻守支持输入 `?` 或 `？`。在超速决斗模式下可以点选连接箭头，卡面的连接值会随之更新。
+
 ## Windows 桌面版
 
-**4.1.0 完整离线安装包（64 位 Windows）** 内置主程序和原 4.0.0 的全部 14,275 张高清卡图。GitHub 提供两个分卷，请把两卷下载到同一文件夹，用 7-Zip 或 WinRAR 打开第一卷，解压出 `YGODIY_4.1.0.exe`（3.29 GiB）。双击即可离线安装，转发给朋友时只需发送这一个 EXE。[下载分卷一](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.1.0/YGODIY_4.1.0-Full.7z.001) · [下载分卷二](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.1.0/YGODIY_4.1.0-Full.7z.002) · [SHA-256 校验文件](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.1.0/YGODIY_4.1.0-Full.sha256)
+**4.2 完整离线安装包（64 位 Windows）** 内置主程序和全部 14,275 张高清卡图。把两个分卷下载到同一文件夹，用 7-Zip 或 WinRAR 打开第一卷，解压出 `YGODIY_4.2.exe`，双击即可离线安装。[下载分卷一](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.2/YGODIY_4.2-Full.7z.001) · [下载分卷二](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.2/YGODIY_4.2-Full.7z.002) · [SHA-256 校验文件](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.2/YGODIY_4.2-Full.sha256)
 
-另有较小的安装向导（1.38 GiB），安装时会联网下载图库。也可事先把原图库 ZIP 与它放在同一文件夹，保留原名后离线安装。完整安装约占 3.62 GiB。[小型安装向导](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.1.0/YGODIY-4.1.0-Windows-x64-Setup.exe) · [单独下载原图库](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.1.0/YGODIY-4.1.0-HD-Art.zip)
+较小的安装向导会在安装时联网下载图库。也可以事先把高清原图库 ZIP 与安装向导放在同一文件夹，保留 ZIP 原名即可离线安装。[小型安装向导](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.2/YGODIY-4.2-Windows-x64-Setup.exe) · [单独下载高清原图库](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.2/YGODIY-4.2-HD-Art.zip)
 
-也可以使用[便携版主程序 ZIP](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.1.0/YGODIY-4.1.0-Windows-x64.zip)。先完整解压程序，再把高清原图库 ZIP 解压到 `YGODIY.exe` 所在目录，卡图会落在 `离线卡库/卡图/`。这一套与原 4.0.0 的 14,275 张卡图逐文件一致。程序内含 Python、卡框、字体、本地翻译模型和离线卡片文字库。
+便携版内含 Python、卡框、字体、本地翻译模型和离线卡片文字库。先完整解压程序，再把高清原图库 ZIP 解压到 `YGODIY.exe` 所在目录，卡图会落在 `离线卡库/卡图/`。[下载便携版主程序 ZIP](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.2/YGODIY-4.2-Windows-x64.zip)
 
-从 4.0.0 迁移自己的卡包时，先关闭旧版。在首次启动新版前，将旧目录里的 `制卡器标签页.json` 和 `制卡器标签页资源` 一起复制到新版 `YGODIY.exe` 旁，即可继续编辑原有卡包。
+从 4.0.0 或 4.1.0 迁移自己的卡包时，先关闭旧版。在首次启动新版前，将旧目录里的 `制卡器标签页.json` 和 `制卡器标签页资源` 一起复制到新版 `YGODIY.exe` 旁，即可继续编辑原有卡包。
 
 ## 安卓横屏版
 
@@ -76,7 +83,7 @@ py -3.12 -m venv .venv
 3. 打开「练习桌」，选抽卡题。在中栏放入「会发动的效果」，点它的「处理」槽，再双击左栏的「抽卡」。点「核对练习」会提示下一步。「看搭法」可以对照参考树。
 4. 遇到陌生积木，在「积木图鉴」按中文名称或引擎接口搜索。在工作台选中一块按 **F1** 也能直达它的说明。练习桌提供四道独立练习，做好的正式卡片在工作台保存。
 
-离线手册包含 14 节入门课程、21 节决斗规则，以及 12 类、334 种积木的逐块用法。[查看工作台抽卡示例图](diy_workbench/handbook/图/编辑器.png)
+离线手册包含 14 节入门课程、21 节决斗规则，以及 12 类、341 种积木的逐块用法。[查看工作台抽卡示例图](diy_workbench/handbook/图/编辑器.png)
 
 ### 做一张卡面
 

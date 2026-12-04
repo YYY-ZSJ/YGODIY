@@ -3,29 +3,20 @@
 import copy
 import json
 from pathlib import Path
-import re
 
 from .fixtures import lower_field, prepare
 from .intents import IntentRunner, expand_intents
 from .test_templates import apply_template
 
 
-def allowed_codes(core, text):
-    quoted = set(re.findall(r"「([^」]+)」", text))
-    return {code for code, name in core.names.items() if name in quoted} | {
-        int(value) for value in re.findall(r"(?<!\d)\d{5,10}(?!\d)", text)}
-
-
-def run_case(core, record, lua, source, text):
+def run_case(core, record, lua, source, text, pack_cards=None):
     from .probe import load_check
     code = record["code"]
     core.add_card(record)
     core.overrides[code] = lua.encode("utf-8")
     scene = apply_template(copy.deepcopy(source))
-    codes, ref = prepare(core, code, scene.get("virtual_cards", {}), allowed_codes(core, text))
-    scripts = dict(core.overrides)
-    loaded, errors = load_check(core, code, lua.encode("utf-8"))
-    core.overrides = scripts
+    codes, ref = prepare(core, code, scene.get("virtual_cards", {}), pack_cards=pack_cards)
+    loaded, errors = load_check(core, code, lua.encode("utf-8"), companions=core.overrides)
     if not loaded or errors:
         return {"status": "加载失败", "errors": errors, "checks": [], "unreached_assertions": scene["expect"]}
     actions = expand_intents(scene["intents"], ref)
@@ -44,6 +35,14 @@ def run_case(core, record, lua, source, text):
     result["references"] = {name: value for name, value in codes.items() if name != "__filler__"}
     result["official_fixtures"] = {key: core.name(spec["official_code"]) for key, spec in scene.get("virtual_cards", {}).items()
                                    if "official_code" in spec}
+    result["pack_fixtures"] = {key: core.name(spec["pack_code"]) for key, spec in scene.get("virtual_cards", {}).items()
+                               if "pack_code" in spec}
+    result["inert_fixtures"] = [key for key, spec in scene.get("virtual_cards", {}).items()
+                               if (spec.get("kind") in ("spell", "trap") or spec.get("subtype") == "effect")
+                               and not (spec.get("effects") or spec.get("helper"))]
+    if result["inert_fixtures"] and result["status"] == "执行受阻":
+        names = "、".join(result["inert_fixtures"])
+        result["errors"].append(f"{names} 只配置了卡种与数值。要测试其效果，请引用实际卡号（pack_code / official_code），或为陪测卡编写 effects。")
     key, params = scene["template"], scene.get("parameters", {})
     proof = True
     if key == "count_exceeded":
@@ -69,7 +68,19 @@ def evaluate(payload):
     if generated.error:
         return {"status": "编译失败", "errors": [generated.error], "checks": [], "unreached_assertions": scene["expect"]}
     core = Core(payload["runtime"])
-    return run_case(core, generated.rec, generated.lua, scene, text)
+    from diy_workbench.pack_cards import inputs_for
+    from ygopack.cardinfo import referenced_tokens, token_records
+    from .fixtures import install_pack_inputs
+    lookup = document.get("_pack_inputs") or {}
+    used = inputs_for(document, scene, lambda code: lookup.get(str(code), {"error": "本包找不到卡号 %d。" % code}))
+    models = [generated.model, *(entry["card"]["diy"].get("blocks") for entry in used.values() if "card" in entry),
+              *scene.get("virtual_cards", {}).values()]
+    refs = set().union(*(referenced_tokens(model) for model in models))
+    official = set().union(*(referenced_tokens(model, "official") for model in models))
+    installed = install_pack_inputs(core, used, refs, official)
+    for token in token_records(generated.model, generated.rec["code"]):
+        core.add_card(token)
+    return run_case(core, generated.rec, generated.lua, scene, text, installed)
 
 
 def main(source, target):

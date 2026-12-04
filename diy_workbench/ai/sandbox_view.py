@@ -104,11 +104,13 @@ class TestDialog(QDialog):
         latest = {r["scenario_id"]: r for r in tests["results"]}
         for scene in tests["scenarios"]:
             result = latest.get(scene["id"], {})
-            stale = bool(result) and (result.get("revision") != revision(document) or result.get("scenario_revision") != scenario_revision(scene))
+            stale = bool(result) and (result.get("revision") != revision(document) or result.get("scenario_revision") != scenario_revision(scene, document))
             status = "过期，请重测" if stale else result.get("status", "未验证")
             official = "、".join(dict.fromkeys((result.get("official_fixtures") or {}).values()))
+            companions = "、".join(dict.fromkeys((result.get("pack_fixtures") or {}).values()))
             label = QLabel("\n".join(filter(None, (scene["name"] + " · " + status, "原文：" + scene["basis"],
-                                                 "官方陪测卡：" + official if official else "", blocked_detail(result)))))
+                                                 "官方陪测卡：" + official if official else "",
+                                                 "同包陪测卡：" + companions if companions else "", blocked_detail(result)))))
             label.setWordWrap(True)
             body.addWidget(label)
             button = QToolButton()

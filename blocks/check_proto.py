@@ -615,7 +615,7 @@ CASES = [
      [{"field": {"0": {"hand": [RAIGEKI]}, "1": {"mzone": [100009732, BE]}},
        "actions": [act(0, "activate", RAIGEKI), chk("count", player=1, card=100009732, **{"in": "mzone"}, eq=1),
                    chk("count", player=1, card=BE, **{"in": "grave"}, eq=1)]}],
-     ("IsType(TYPE_SPELL)", "IsType(TYPE_TRAP)")),
+     ("IsActiveType(TYPE_SPELL)", "IsActiveType(TYPE_TRAP)")),
     ("两组对象", two_targets, SPELL, "以自己场上1只怪兽和对方场上1只怪兽为对象才能发动。作为对象的自己怪兽加入手卡。作为对象的对方怪兽破坏。",
      [{"field": {"0": {"hand": [100009733], "mzone": [DORON]}, "1": {"mzone": [BE]}},
        "actions": [act(0, "activate", 100009733), chk("count", player=0, card=DORON, **{"in": "hand"}, eq=1),

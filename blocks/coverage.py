@@ -1,18 +1,13 @@
-"""积木能复现多少官方卡：逐个扫 MDPro3 的官方卡脚本（script.zip），看每张卡用到的引擎接口和常量。
+"""扫描 MDPro3 主包和扩展中每份卡片脚本的接口词汇，列出中文效果积木仍缺的接口。
 
-一张卡用到的东西分三种：
-    积木写得出的       翻译器（compile.py，以及召唤手续借用的 effect_model/lua）里出现过的接口、常量，259 种效果代码
-    等价写法           官方换了种写法、积木用别的办法做到同样的事（提示文字、抽卡对象玩家、融合素材的内部函数……）
-    拼不出的           按「缺的是哪一类效果」归类（代替破坏、连锁控制、纵列……）；15 张卡以下才用的归为长尾
-全部是前两种的卡算「积木能拼」。这是词汇层面的估计：词汇都有不代表结构一定拼得出，所以是偏乐观的上限。
-
-用法（在 YGODIY_src 下）：python -m blocks.coverage [输出的 Markdown 路径]
+用法：python -m blocks.coverage [报告路径]。YGODIY_MDPRO3 可指定本机游戏目录。
 """
 
 import collections
 import glob
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import zipfile
@@ -139,33 +134,37 @@ OTHER_NAME = "其他（还没归类）"
 
 def ours_vocabulary():
     text = ""
-    sources = [os.path.join(HERE, name) for name in ("compile.py", "card_queries.py")]
+    sources = [os.path.join(HERE, name) for name in ("compile.py", "card_queries.py", "selection.py")]
     for p in sources + glob.glob(os.path.join(SRC, "effect_model", "lua", "*.py")):
         with open(p, encoding="utf-8") as f:
             text += f.read()
     with open(os.path.join(HERE, "effect_codes.json"), encoding="utf-8") as f:
         codes = {c["name"] for c in json.load(f)["codes"]}
-    return text, codes
+    return set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text)), codes
+
+
+def missing_names(raw, identifiers, codes):
+    missing = set()
+    for token in TOKEN.finditer(raw.decode("utf-8-sig", "replace")):
+        name = token.group(1) or token.group(2) or token.group(3)
+        if name not in identifiers and name not in codes and name not in EQUIVALENT and not name.startswith(EQUIVALENT_PREFIX):
+            missing.add(name)
+    return missing
 
 
 def scan(zip_path=SCRIPT_ZIP):
-    """→ {卡号: 积木写不出的名字集合}（已经去掉等价写法）。"""
-    text, codes = ours_vocabulary()
-    z = zipfile.ZipFile(zip_path)
-    out = {}
-    for n in z.namelist():
-        m = re.fullmatch(r"script/c(\d+)\.lua", n)
-        if not m:
-            continue
-        lua = z.read(n).decode("utf-8", "ignore")
-        miss = set()
-        for t in TOKEN.finditer(lua):
-            name = t.group(1) or t.group(2) or t.group(3)
-            if not name or name in text or name in codes or name in EQUIVALENT or name.startswith(EQUIVALENT_PREFIX):
-                continue
-            miss.add(name)
-        out[int(m.group(1))] = miss
-    return out
+    """按卡号扫描单个主包，供项目原有的核对脚本使用。"""
+    vocabulary = ours_vocabulary()
+    with zipfile.ZipFile(zip_path) as archive:
+        return {int(m[1]): missing_names(archive.read(n), *vocabulary) for n in archive.namelist()
+                if (m := re.fullmatch(r"script/c(\d+)\.lua", n))}
+
+
+def scan_library(root):
+    from .script.audit import sources
+    vocabulary = ours_vocabulary()
+    return {(path, code, index): missing_names(raw, *vocabulary)
+            for index, (path, code, raw) in enumerate(sources(Path(root)))}
 
 
 def classify(missing):
@@ -193,18 +192,18 @@ def report(missing, names=None):
             if len(examples[c]) < 4:
                 examples[c].append(code)
     name = names or (lambda code: str(code))
-    lines = ["# 积木能复现多少官方卡", "",
-             "此表由 `python -m blocks.coverage` 扫描 MDPro3 主脚本包 `Data/script.zip` 生成。"
-             "卡片脚本的引擎接口及常量均有对应中文效果积木或等价写法时计入「积木能拼」。这项统计只衡量词汇覆盖。"
+    lines = ["# 中文效果积木的接口覆盖", "",
+             "统计脚本用到的引擎接口、常量及已登记的等价写法。每份脚本单独计数。"
+             "接口齐备只表示可以找到对应词汇，整段效果的组合和结算仍需验证。"
              "整卡脚本积木的逐卡字节码与引擎核对见 [积木说明](README.md#本机语料核对)。", "",
              "| | 卡数 | 占比 |", "| --- | ---: | ---: |",
-             "| 官方卡脚本 | %d | 100%% |" % total,
-             "| 积木能拼 | %d | %.1f%% |" % (len(full), 100 * len(full) / total),
+             "| 扫描的卡片脚本 | %d | 100%% |" % total,
+             "| 接口词汇齐备 | %d | %.1f%% |" % (len(full), 100 * len(full) / total),
              "| 只差一类 | %d | %.1f%% |" % (sum(only.values()), 100 * sum(only.values()) / total),
              "| 差两类以上 | %d | %.1f%% |" % (total - len(full) - sum(only.values()),
                                          100 * (total - len(full) - sum(only.values())) / total), "",
-             "## 拼不出的类别", "",
-             "「用到」：这张卡用到了这一类；「只差这类」：补上这一类，这些卡就能拼（补哪类最划算看这一列）。", "",
+             "## 仍待补充的接口类别", "",
+             "“用到”统计含该类缺口的脚本份数。“只差这类”统计所有未对应接口都在同一类的脚本。", "",
              "| 类别 | 例子 | 用到 | 只差这类 | 只差这类的例卡 |", "| --- | --- | ---: | ---: | --- |"]
     desc = {c: d for c, d, _ in CATEGORIES}
     desc[LONG_TAIL_NAME] = "每种写法只有少数卡用，多是那张卡独有的特殊处理"
@@ -220,15 +219,19 @@ def report(missing, names=None):
 
 def main():
     sys.path.insert(0, SRC)
+    root = os.environ.get("YGODIY_MDPRO3") or str(Path(SCRIPT_ZIP).parents[1])
     try:
         from sandbox.core import Core
-        core = Core()
+        core = Core(root)
 
         def names(code):
             return core.name(code) or str(code)
     except Exception:            # 没有 MDPro3 的卡片数据库时只写卡号
         names = None
-    text, full, total = report(scan(), names)
+    library = scan_library(root)
+    text, full, total = report(library, lambda key: names(key[1]) if names else str(key[1]))
+    by_source = collections.Counter(key[0] for key in library)
+    text += "\n## 本机脚本来源\n\n" + "\n".join(f"- `{path}` 共 {n} 份" for path, n in by_source.items()) + "\n"
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "覆盖统计.md")
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)

@@ -8,8 +8,10 @@
 """
 
 from effect_model.counters import counter_code
-from .catalog import ATTRIBUTES, BLOCKS, COST_ACTS, MultiMap, events_of, fits, multi_parts
+from .catalog import ATTRIBUTES, BLOCKS, COST_ACTS, MultiMap, events_of, fits, immunity_effect, multi_parts
 from .card_queries import CAPABILITIES, CARD_STATES, CARD_VALUES, PREVIOUS_VALUES, RELATED_CARDS, RELATED_GROUPS, RELATIONS, SHUFFLE_PILES
+from .catalog import canonical_token, token_source
+from .selection import DISTINCT, enough_classes, select_distinct
 
 LOC = {"mzone": "LOCATION_MZONE", "field": "LOCATION_ONFIELD", "szone": "LOCATION_SZONE", "hand": "LOCATION_HAND",
        "deck": "LOCATION_DECK", "grave": "LOCATION_GRAVE", "banished": "LOCATION_REMOVED", "extra": "LOCATION_EXTRA",
@@ -95,6 +97,7 @@ EVENT_CODE = {"free": "EVENT_FREE_CHAIN", "summon": "EVENT_SUMMON_SUCCESS", "sps
               "monster_battle_destroyed": "EVENT_BATTLE_DESTROYED", "monster_battle_start": "EVENT_BATTLE_START",
               "monster_damage_step_end": "EVENT_DAMAGE_STEP_END", "chain_solved": "EVENT_CHAIN_SOLVED",
               "chain_negated": "EVENT_CHAIN_NEGATED", "chain_end": "EVENT_CHAIN_END",
+              "chain_disabled": "EVENT_CHAIN_DISABLED", "break_effect": "EVENT_BREAK_EFFECT",
               "bp_start": "EVENT_PHASE_START+PHASE_BATTLE_START", "cards_set": "EVENT_SSET", "monsters_set": "EVENT_MSET",
               "pos_changed": "EVENT_CHANGE_POS", "detached": "EVENT_DETACH_MATERIAL", "recovered": "EVENT_RECOVER",
               "equipped": "EVENT_EQUIP", "leaving": "EVENT_LEAVE_FIELD_P", "cards_moved": "EVENT_MOVE",
@@ -136,6 +139,7 @@ STAT_GET = {"atk": "Card.GetAttack", "def": "Card.GetDefense", "level": "Card.Ge
 FLAG_RESET = {("card", "end_of_turn"): "RESET_EVENT+RESETS_STANDARD+RESET_PHASE+PHASE_END",
               ("card", "permanent"): "RESET_EVENT+RESETS_STANDARD",
               ("player", "end_of_turn"): "RESET_PHASE+PHASE_END", ("player", "permanent"): "0"}
+BACKROW_TYPE = {"as_spell": "TYPE_SPELL", "as_trap": "TYPE_TRAP"}
 PLACE_FREE = {"szone": "Duel.GetLocationCount(tp,LOCATION_SZONE)>0", "fzone": None,
               "pzone": "(Duel.CheckLocation(tp,LOCATION_PZONE,0) or Duel.CheckLocation(tp,LOCATION_PZONE,1))"}
 # 时机本身带的发动条件（事件只说了「破坏」，要再看原因、之前的位置……）
@@ -166,7 +170,8 @@ EVENT_PLAYER = {"draw": "ep==%s", "attack": "Duel.GetAttacker():IsControler(%s)"
                 "monster_battle_destroyed": "eg:IsExists(Card.IsPreviousControler,1,nil,%s)",
                 "monster_battle_start": "Duel.GetBattleMonster(%s)~=nil",
                 "monster_damage_step_end": "Duel.GetBattleMonster(%s)~=nil",
-                "chain_solved": "rp==%s", "chain_negated": "rp==%s", "bp_start": "Duel.GetTurnPlayer()==%s",
+                "chain_solved": "rp==%s", "chain_negated": "rp==%s", "chain_disabled": "Duel.GetChainInfo(ev,CHAININFO_TRIGGERING_PLAYER)==%s",
+                "bp_start": "Duel.GetTurnPlayer()==%s",
                 "cards_set": "eg:IsExists(Card.IsControler,1,nil,%s)", "monsters_set": "eg:IsExists(Card.IsControler,1,nil,%s)",
                 "pos_changed": "eg:IsExists(Card.IsControler,1,nil,%s)", "detached": "eg:IsExists(Card.IsControler,1,nil,%s)",
                 "recovered": "ep==%s", "equipped": "eg:IsExists(Card.IsControler,1,nil,%s)",
@@ -196,7 +201,22 @@ PHASE_COND = MultiMap(PHASE_COND, " or ", wrap=True)     # 「主要阶段或者
 # 「只对对方的效果」的抗性：效果代码 → SetValue 的函数
 AGAINST_OPP = {"EFFECT_CANNOT_BE_EFFECT_TARGET": "aux.tgoval", "EFFECT_INDESTRUCTABLE_EFFECT": "aux.indoval",
                "EFFECT_IMMUNE_EFFECT": "s.efilter_opp"}
-FUNC_LIB = {"s.efilter_opp": "function s.efilter_opp(e,te)\n\treturn te:GetOwnerPlayer()~=e:GetHandlerPlayer()\nend",
+FUNC_LIB = {"s.placecounter": """function s.placecounter(e,tc,code,count)
+    if not tc:IsFaceup() or not tc:IsLocation(LOCATION_ONFIELD) or tc:IsImmuneToEffect(e) then return false end
+    local permit
+    if not tc:IsHasEffect(EFFECT_COUNTER_PERMIT+code) then
+        permit=Effect.CreateEffect(e:GetHandler())
+        permit:SetType(EFFECT_TYPE_SINGLE)
+        permit:SetCode(EFFECT_COUNTER_PERMIT+code)
+        permit:SetProperty(EFFECT_FLAG_CANNOT_DISABLE)
+        permit:SetReset(RESET_EVENT+RESETS_STANDARD)
+        tc:RegisterEffect(permit)
+    end
+    local placed=tc:AddCounter(code,count)
+    if not placed and permit then permit:Reset() end
+    return placed
+end""",
+            "s.efilter_opp": "function s.efilter_opp(e,te)\n\treturn te:GetOwnerPlayer()~=e:GetHandlerPlayer()\nend",
             "s.efilter_other": "function s.efilter_other(e,te)\n\treturn te:GetOwner()~=e:GetOwner()\nend",
             "s.eqlimit": "function s.eqlimit(e,c)\n\treturn c==e:GetLabelObject()\nend",
             "s.indct": "function s.indct(e,re,r,rp)\n\treturn r&(REASON_BATTLE+REASON_EFFECT)~=0\nend",
@@ -266,7 +286,8 @@ def walk(node):
 
 def tokens(card):
     """DIY 衍生物：按出现顺序编号 1、2……，导出时卡号＝这张卡的卡号＋编号。返回 [(编号, 衍生物积木)]。"""
-    return [(i + 1, n) for i, n in enumerate(b for b in walk(card.get("effects", [])) if b["block"] == "create_token")]
+    return list(enumerate((b for b in walk(card.get("effects", []))
+                           if b["block"] == "create_token" and token_source(b) == "inline"), 1))
 
 
 class Compiler:
@@ -325,17 +346,31 @@ class Compiler:
         return self.number(n) if n is not None else str(node["count"])
 
     def span(self, node):
-        """选卡的张数 → (最少, 最多, 发动时至少要有几张)。「最多N张」最少1张；算出来的张数发动时只要求有1张。"""
+        """返回选卡下限、上限和发动时已知的最少张数。"""
         hi = self.count_of(node)
         lo = "1" if node.get("upto") == "yes" else hi
-        need = node["count"] if one(node, "count_n") is None and node.get("upto") != "yes" else 1
+        number = one(node, "count_n")
+        need = 1
+        if node.get("upto") != "yes" and (number is None or number["block"] == "num"):
+            need = node["count"] if number is None else number["value"]
         return lo, hi, need
+
+    def distinct_gate(self, pool, node, first=True):
+        lo, hi, need = self.span(node)
+        number = one(node, "count_n")
+        # 选项、宣言、先前操作等在发动检查时还没有结果，留到结算时检查完整组。
+        late = {"var", "target", "operated", "each", "carried", "cost_cards", "declared_num", "dice_value", "f_declared"}
+        if number and first and not any(part["block"] in late for part in walk([number])):
+            return f"({hi})>0 and " + enough_classes(pool, node["different"], lo)
+        return enough_classes(pool, node["different"], need) if need > 0 else "false"
 
     def ability(self, st):
         """动作要求的「能不能这样处理」（选卡时只给能处理的卡）。"""
         b = st["block"]
         if b == "special_summon":
             return self.ss_parts(st)[1]
+        if b == "place" and st.get("where") in BACKROW_TYPE:
+            return "c:IsType(TYPE_MONSTER) and not c:IsType(TYPE_TOKEN) and not c:IsForbidden()"
         if b == "change_position" and st.get("to") == "facedown":
             return "c:IsCanTurnSet()"
         if b == "banish" and st.get("face") == "down":
@@ -419,6 +454,14 @@ class Compiler:
         b = f["block"]
         if b == "f_kind":
             return "c:IsType(%s)" % TYPE[f["kind"]]
+        if b == "f_listed_material":
+            return "aux.IsMaterialListCode(c,%d)" % f["code"]
+        if b == "f_link_zone":
+            link = self.inline_source(one(f, "card"), first=True) if one(f, "card") else "e:GetHandler()"
+            prefix = "Previous" if f["when"] == "previous" else ""
+            return self.fn("linkzone", "function %%s(c,link)\n\treturn link and c:Is%sLocation(LOCATION_MZONE) "
+                           "and (link:GetLinkedZone(c:Get%sControler()) & (1 << c:Get%sSequence()))~=0\nend"
+                           % (prefix, prefix, prefix)) + "(c,%s)" % link
         if b == "f_subtype":
             return "c:IsType(%s)" % TYPE[f["subtype"]]
         if b == "f_race":
@@ -674,12 +717,12 @@ class Compiler:
             f = self.filter_fn(node, ability)
             if "grave" in node["where"] and not cost:
                 f = "aux.NecroValleyFilter(%s)" % f
-            lo, hi, need = self.span(node)
+            lo, hi, _ = self.span(node)
             excl = "e:GetHandler()" if cost else "nil"
-            if node.get("different") == "yes" and (need > 1 or one(node, "count_n") is not None):
-                return ["local %sa=Duel.GetMatchingGroup(%s,tp,%s,%s,%s,e,tp)" % (v, f, s_, o_, excl),
-                        "Duel.Hint(HINT_SELECTMSG,tp,%s)" % hint,
-                        "local %s=%sa:SelectSubGroup(tp,aux.dncheck,false,%s,%s) or Group.CreateGroup()" % (v, v, lo, hi)], \
+            if node.get("different"):
+                pool = "Duel.GetMatchingGroup(%s,tp,%s,%s,%s,e,tp)" % (f, s_, o_, excl)
+                return ["Duel.Hint(HINT_SELECTMSG,tp,%s)" % hint,
+                        "local %s=%s" % (v, select_distinct(pool, node["different"], "tp", lo, hi))], \
                     v, "#%s>0" % v
             return ["Duel.Hint(HINT_SELECTMSG,tp,%s)" % hint,
                     "local %s=Duel.SelectMatchingCard(tp,%s,tp,%s,%s,%s,%s,%s,e,tp)" % (v, f, s_, o_, lo, hi, excl)], v, \
@@ -820,11 +863,11 @@ class Compiler:
             return "%s:%s(%s)" % (cards, getter.split(".")[1], arg.lstrip(","))
         if b == "name_kinds":
             cards, group = self.card_inline(one(node, "cards"))
+            getter = DISTINCT[node.get("property", "yes")][1]
             if isinstance(cards, dict):
                 s_, o_ = self.sides(cards)
-                return "Duel.GetMatchingGroup(%s,tp,%s,%s,nil,e,tp):GetClassCount(Card.GetCode)" % (
-                    self.filter_fn(cards), s_, o_)
-            return "%s:GetClassCount(Card.GetCode)" % cards if group else "1"
+                cards = "Duel.GetMatchingGroup(%s,tp,%s,%s,nil,e,tp)" % (self.filter_fn(cards), s_, o_)
+            return f"{cards}:GetClassCount({getter})" if group else f"({cards} and 1 or 0)"
         if b == "battle_damage":
             return "Duel.GetBattleDamage(%s)" % PLAYER[node["player"]]
         if b == "flag_count":
@@ -865,6 +908,10 @@ class Compiler:
         if node is None:
             raise CompileError("有一个条件还没放积木")
         b = node["block"]
+        if b == "as_backrow":
+            c = "e:GetHandler()"
+            return (f"(({c}:GetOriginalType()&TYPE_MONSTER)~=0 and {c}:IsFaceup() and {c}:IsLocation(LOCATION_SZONE)"
+                    f" and {c}:IsType(TYPE_CONTINUOUS) and {c}:IsType({BACKROW_TYPE[node['kind']]}))")
         if b == "compare":
             return "%s%s%s" % (self.number(one(node, "left")), LUA_OP[node["op"]], self.number(one(node, "right")))
         if b == "event_reason":
@@ -954,7 +1001,7 @@ class Compiler:
         for st in walk(stmts):
             if st["block"] in ACTS and (one(st, "cards") or {}).get("block") == kind and \
                     one(st, "cards").get("name") == name:
-                return st["block"]
+                return st
         return None
 
     def statements(self, stmts):
@@ -975,13 +1022,25 @@ class Compiler:
                  "opp_turn_end": ",Duel.GetTurnPlayer()==tp and 2 or 1"}.get(value, "")
         return text + count if text else None
 
-    def value_fn(self, code, filters):
+    def value_fn(self, code, filters, against=None):
         """「数值：只对这样的卡成立」→ SetValue 的函数（不会被魔法卡的效果破坏、不受陷阱卡影响、只能装备给……）。"""
-        activated = any(x["block"] == "f_activated_effect" for x in filters)
-        f = self.filter_fn({"filter": [x for x in filters if x["block"] != "f_activated_effect"]})
         if code in VALUE_BY_EFFECT:
-            return self.fn("valte", "function %%s(e,te)\n\treturn %s%s(te:GetHandler(),e,e:GetHandlerPlayer())\nend" % (
-                "te:IsActivated() and " if activated else "", f))
+            checks, card_filters = [], []
+            if against == "opp":
+                checks.append("te:GetOwnerPlayer()~=e:GetHandlerPlayer()")
+            elif against == "other":
+                checks.append("te:GetOwner()~=e:GetOwner()")
+            for entry in filters:
+                if entry["block"] == "f_activated_effect":
+                    checks.append("te:IsActivated()")
+                elif entry["block"] == "f_kind":
+                    checks.append("te:IsActiveType(%s)" % TYPE[entry["kind"]])
+                else:
+                    card_filters.append(entry)
+            if card_filters:
+                checks.append("%s(te:GetHandler(),e,e:GetHandlerPlayer())" % self.filter_fn({"filter": card_filters}))
+            return self.fn("valte", "function %%s(e,te)\n\treturn %s\nend" % " and ".join(checks))
+        f = self.filter_fn({"filter": [x for x in filters if x["block"] != "f_activated_effect"]})
         return self.fn("valc", "function %%s(e,c)\n\treturn %s(c,e,e:GetHandlerPlayer())\nend" % f)
 
     def statement(self, st, rest, last):
@@ -1191,15 +1250,21 @@ class Compiler:
             return pre + ["local %s=0" % r, "for xc in aux.Next(%s) do" % var] + indent(body) + ["end"], "%s>0" % r
         if b == "add_counter":
             pre, var, guard = self.cards_expr(one(st, "cards"))
-            add = "%%s:AddCounter(%s,%s)" % (counter_code(st["counter"]), self.count_of(st))
-            if single(var):
-                return pre + ["if %s then %s end" % (guard, add % var)], "true"
-            return pre + ["for ac in aux.Next(%s) do %s end" % (var, add % "ac")], "true"
+            code, n = counter_code(st["counter"]), self.count_of(st)
+            card = var if single(var) else "ac"
+            r = self.fresh("placed")
+            add = f"{card}:AddCounter({code},{n})"
+            from effect_model.counters import WITHOUT_PERMIT
+            if st.get("permit") == "grant" and not int(code, 16) & WITHOUT_PERMIT:
+                add = f"{self.lib('s.placecounter')}(e,{card},{code},{n})"
+            body = f"if {add} then {r}=true end"
+            step = f"if {guard} then {body} end" if single(var) else f"for ac in aux.Next({var}) do {body} end"
+            return pre + [f"local {r}=false", step], r
         if b == "remove_counter":
             if st.get("from") == "field":
                 return ["Duel.RemoveCounter(tp,1,1,%s,%s,REASON_EFFECT)" % (counter_code(st["counter"]), self.count_of(st))], "true"
             return ["c:RemoveCounter(tp,%s,%s,REASON_EFFECT)" % (counter_code(st["counter"]), self.count_of(st))], "true"
-        if b == "create_token":
+        if b in ("create_token", "summon_pack_token"):
             return self.create_token(st)
         if b == "equip":
             return self.equip(st)
@@ -1229,7 +1294,7 @@ class Compiler:
             return self.register(st), "true"
         if b in ("register_player", "register_zone"):
             return self.register_field(st), "true"
-        if b == "select":
+        if b in ("select", "select_each"):
             return self.select_cards(st, rest)
         if b == "if":
             lines = ["if %s then" % self.cond(one(st, "cond"))] + indent(self.statements(st.get("then", [])))
@@ -1258,7 +1323,7 @@ class Compiler:
         raise CompileError("积木「%s」不能放在处理里" % BLOCKS[b].label)
 
     def select_pool(self, src, purpose):
-        ability = ACTS[purpose][3] if purpose else None
+        ability = self.ability(purpose) if purpose else None
         if src and src["block"] in RELATIONS:
             return self.related_group(src, ability), None
         if not src or src["block"] not in ("all", "pick"):
@@ -1270,32 +1335,61 @@ class Compiler:
         purpose = self.uses_of("var", st["as"], rest)
         pool, scope = self.select_pool(one(st, "source"), purpose)
         p, v = PLAYER[st["player"]], "v%s" % st["as"]
-        lo, hi, need = self.span(st)
-        hint = ACTS[purpose][2] if purpose else "HINTMSG_SELECT"
-        if st.get("sum") == "level_eq":
-            n = self.number(one(st, "sum_n")) if one(st, "sum_n") else str(st["count"])
-            pick = "%s:SelectWithSumEqual(%s,Card.GetLevel,%s,1,99) or Group.CreateGroup()" % (pool, p, n)
-        elif st.get("different") == "yes" and (need > 1 or one(st, "count_n") is not None):
-            pick = "%s:SelectSubGroup(%s,aux.dncheck,false,%s,%s) or Group.CreateGroup()" % (pool, p, lo, hi)
-        elif scope:
-            f, mine, theirs = scope
-            pick = "Duel.SelectMatchingCard(%s,%s,tp,%s,%s,%s,%s,nil,e,tp)" % (p, f, mine, theirs, lo, hi)
+        hint = ACTS[purpose["block"]][2] if purpose else "HINTMSG_SELECT"
+        if st["block"] == "select_each":
+            pick = f"{pool}:SelectSubGroupEach({p},{self.each_requirements(st)},false) or Group.CreateGroup()"
+        elif st.get("sum") == "level_eq":
+            pick = self.level_sum_selection(st, pool, p) + " or Group.CreateGroup()"
         else:
-            pick = "%s:Select(%s,%s,%s,nil)" % (pool, p, lo, hi)
+            lo, hi, _ = self.span(st)
+            if st.get("different"):
+                pick = select_distinct(pool, st["different"], p, lo, hi)
+            elif scope:
+                f, mine, theirs = scope
+                pick = "Duel.SelectMatchingCard(%s,%s,tp,%s,%s,%s,%s,nil,e,tp)" % (p, f, mine, theirs, lo, hi)
+            else:
+                pick = "%s:Select(%s,%s,%s,nil)" % (pool, p, lo, hi)
         return ["Duel.Hint(HINT_SELECTMSG,%s,%s)" % (p, hint), "local %s=%s" % (v, pick),
                 "s.v_%s=%s %s:KeepAlive()" % (st["as"], v, v)], "#%s>0" % v
 
+    def each_requirements(self, node):
+        entries = node.get("requirements", [])
+        if not entries:
+            raise CompileError("「按条件各选一张」至少需要一个卡片条件")
+        return "{" + ",".join("function(c) return %s(c,e,tp) end" % self.filter_fn({"filter": [entry]})
+                              for entry in entries) + "}"
+
+    def level_sum_selection(self, node, pool, player=None):
+        total = self.number(one(node, "sum_n")) if one(node, "sum_n") else str(node["count"])
+        if node.get("different"):
+            predicate = self.fn("sumgroup", "function %%s(g,total)\n\treturn %s(g) and g:GetSum(Card.GetLevel)==total\nend"
+                                % DISTINCT[node["different"]][2])
+            if player:
+                return f"{pool}:SelectSubGroup({player},{predicate},false,1,99,{total})"
+            return f"{pool}:CheckSubGroup({predicate},1,99,{total})"
+        if player:
+            return f"{pool}:SelectWithSumEqual({player},Card.GetLevel,{total},1,99)"
+        return f"{pool}:CheckWithSumEqual(Card.GetLevel,{total},1,99)"
+
+    def token_summon(self, st):
+        pos = {"attack": "POS_FACEUP_ATTACK", "defense": "POS_FACEUP_DEFENSE"}[st["position"]]
+        if token_source(st) != "inline":
+            code = st.get("code")
+            if type(code) is not int or not 0 < code <= 0xffffffff:
+                raise CompileError("请先选择要特殊召唤的衍生物（须有卡号）")
+            code = str(code)
+        else:
+            code = "id+%d" % self.token_no[id(st)]
+        # 留空的资料由内核根据卡号从 CDB 读取，和 CreateToken 使用同一条记录。
+        can = f"Duel.IsPlayerCanSpecialSummonMonster(tp,{code},nil,nil,nil,nil,nil,nil,nil,{pos})"
+        return code, pos, can
+
     def create_token(self, st):
-        """特殊召唤 DIY 衍生物：卡号＝这张卡＋编号（写法同 v0.2 的衍生物）。"""
-        from .compile_tables import ATTRIBUTE_CONST, RACE_CONST
-        code = "id+%d" % self.token_no[id(st)]
+        code, pos, can = self.token_summon(st)
         n = self.count_of(st)
-        many = one(st, "count_n") is not None or st["count"] > 1
-        pos = {"defense": "POS_FACEUP_DEFENSE", "attack": "POS_FACEUP_ATTACK"}[st["position"]]
-        check = "Duel.GetLocationCount(tp,LOCATION_MZONE)>=%s and Duel.IsPlayerCanSpecialSummonMonster(tp,%s,0,TYPES_TOKEN_MONSTER,%d,%d,%d,%s,%s,%s)" % (
-            n, code, st["atk"], st["def"], st["level"], RACE_CONST[st["race"]], ATTRIBUTE_CONST[st["attribute"]], pos)
-        if many:
-            check = "not Duel.IsPlayerAffectedByEffect(tp,59822133) and " + check
+        check = f"({n})>0 and Duel.GetLocationCount(tp,LOCATION_MZONE)>={n} and {can}"
+        if one(st, "count_n") is not None or st["count"] > 1:
+            check += f" and (({n})==1 or {NO_MULTI_SUMMON})"
         r = self.fresh("r")
         return ["local %s=0" % r, "if %s then" % check,
                 "\tfor i=1,%s do" % n, "\t\tlocal token=Duel.CreateToken(tp,%s)" % code,
@@ -1359,19 +1453,36 @@ class Compiler:
         return lines + ["if %s and %s and %s:IsType(TYPE_XYZ) and not %s:IsImmuneToEffect(e) then" % (g1, g2, var2, var2)] + \
             indent(body) + ["end"], "true"
 
-    def place(self, st):
-        """放置到场上：Duel.MoveToField（表侧表示，放进魔法与陷阱区域 / 场地区域 / 灵摆区域）。"""
+    def place_destination(self, st):
         where = st.get("where") or "szone"
-        pre, var, guard = self.cards_expr(one(st, "cards"), self.ability(st), "HINTMSG_TOFIELD")
-        free = PLACE_FREE[where]
-        move = "Duel.MoveToField(%%s,tp,tp,%s,POS_FACEUP,true)" % LOC[where]
+        zone = "szone" if where in BACKROW_TYPE else where
+        player = PLAYER[st.get("to") or "you"]
+        free = (PLACE_FREE[zone] or "").replace("tp", player)
+        return player, LOC[zone], free
+
+    def place(self, st):
+        player, zone, free = self.place_destination(st)
+        ability = self.ability(st)
+        pre, var, guard = self.cards_expr(one(st, "cards"), ability, "HINTMSG_TOFIELD")
+        typ = BACKROW_TYPE.get(st.get("where"))
+        card = var if single(var) else "pc"
         r = self.fresh("r")
-        if single(var):
-            check = guard + (" and " + free if free else "")
-            return pre + ["local %s=0" % r, "if %s and %s then %s=1 end" % (check, move % var, r)], "%s>0" % r
-        return pre + ["local %s=0" % r, "for pc in aux.Next(%s) do" % var,
-                      "\tif %s%s then %s=%s+1 end" % (free + " and " if free else "", move % "pc", r, r),
-                      "end"], "%s>0" % r
+        checks = [guard] if single(var) else []
+        if free:
+            checks.append(free)
+        if typ:
+            checks.extend([ability.replace("c:", card + ":"), f"not {card}:IsImmuneToEffect(e)"])
+        checks.append(f"Duel.MoveToField({card},tp,{player},{zone},POS_FACEUP,true)")
+        success = []
+        if typ:
+            success = ["local change=Effect.CreateEffect(e:GetHandler())", "change:SetType(EFFECT_TYPE_SINGLE)",
+                       "change:SetCode(EFFECT_CHANGE_TYPE)", "change:SetProperty(EFFECT_FLAG_CANNOT_DISABLE)",
+                       f"change:SetValue({typ}+TYPE_CONTINUOUS)", "change:SetReset(RESET_EVENT+RESETS_STANDARD-RESET_TURN_SET)",
+                       f"{card}:RegisterEffect(change)"]
+        body = ["if " + " and ".join(checks) + " then"] + indent(success + [f"{r}={r}+1"]) + ["end"]
+        if not single(var):
+            body = [f"for pc in aux.Next({var}) do"] + indent(body) + ["end"]
+        return pre + [f"local {r}=0"] + body, f"{r}>0"
 
     def equip(self, st):
         """装备：Duel.Equip。装备魔法卡把自己装备（装备限制在 initial_effect 里写好）；别的卡加上「只能装备给这只」。"""
@@ -1432,7 +1543,7 @@ class Compiler:
                    "%s:SetCode(%s)" % (v, st["code"])]
             if st["code"] == "EFFECT_INDESTRUCTABLE_COUNT":
                 out.append("%s:SetCountLimit(1)" % v)
-            special = self.value_fn(st["code"], st["value_cards"]) if st.get("value_cards") else \
+            special = self.value_fn(st["code"], st["value_cards"], st.get("against")) if st.get("value_cards") else \
                 self.special_value(st["code"], st.get("against"))
             if special:
                 out.append("%s:SetValue(%s)" % (v, special))
@@ -1558,13 +1669,17 @@ class Compiler:
             elif src["block"] == "pick":
                 f = self.filter_fn(src, able)
                 s_, o_ = self.sides(src)
-                lo, hi, need = self.span(src)
+                lo, hi, _ = self.span(src)
                 g = self.fresh("cg")
-                checks.append("Duel.IsExistingMatchingCard(%s,tp,%s,%s,%s,e:GetHandler(),e,tp)" % (
-                    f, s_, o_, need if one(src, "count_n") is None else lo))
+                if src.get("different"):
+                    pool = "Duel.GetMatchingGroup(%s,tp,%s,%s,e:GetHandler(),e,tp)" % (f, s_, o_)
+                    checks.append(f"({hi})>0 and " + enough_classes(pool, src["different"], lo))
+                    pick = select_distinct(pool, src["different"], "tp", lo, hi)
+                else:
+                    checks.append("Duel.IsExistingMatchingCard(%s,tp,%s,%s,%s,e:GetHandler(),e,tp)" % (f, s_, o_, lo))
+                    pick = "Duel.SelectMatchingCard(tp,%s,tp,%s,%s,%s,%s,e:GetHandler(),e,tp)" % (f, s_, o_, lo, hi)
                 body += ["Duel.Hint(HINT_SELECTMSG,tp,%s)" % hint,
-                         "local %s=Duel.SelectMatchingCard(tp,%s,tp,%s,%s,%s,%s,e:GetHandler(),e,tp)" % (g, f, s_, o_, lo, hi),
-                         call % g]
+                         "local %s=%s" % (g, pick), call % g]
                 if self.uses_cost_cards:          # 处理里要用「作为代价的卡」
                     body.append("paid:Merge(%s)" % g)
                 if b == "reveal" and src["where"] == "hand":
@@ -1860,21 +1975,23 @@ class Compiler:
         for i, st in enumerate(stmts):
             b = st["block"]
             src = one(st, "cards") if b in ACTS else None
+            if b == "place":
+                free = self.place_destination(st)[2]
+                if free:
+                    out.append(free)
             if b in ACTS and src and src["block"] in ("all", "pick") and \
                     not any(x["block"] in ("f_declared", "var") for x in walk(src.get("filter", []))):
                 # 宣言的、前面选的卡，发动时还不知道：不查
                 f = self.filter_fn(src, self.ability(st))
                 s_, o_ = self.sides(src)
                 need = self.span(src)[2] if src["block"] == "pick" else 1
-                if src.get("different") == "yes" and need > 1:
-                    out.append("Duel.GetMatchingGroup(%s,tp,%s,%s,nil,e,tp):GetClassCount(Card.GetCode)>=%d" % (
-                        f, s_, o_, need))
+                if src.get("different"):
+                    pool = "Duel.GetMatchingGroup(%s,tp,%s,%s,nil,e,tp)" % (f, s_, o_)
+                    out.append(self.distinct_gate(pool, src, first=i == 0))
                 else:
                     out.append("Duel.IsExistingMatchingCard(%s,tp,%s,%s,%d,nil,e,tp)" % (f, s_, o_, need))
                 if b == "special_summon" and need > 1:
                     out.insert(0, NO_MULTI_SUMMON)
-                if b == "place" and PLACE_FREE[st.get("where") or "szone"]:
-                    out.insert(0, PLACE_FREE[st.get("where") or "szone"])
                 if ACTS[b][1]:
                     if src["block"] == "all":
                         g = self.fresh("ig")
@@ -1911,29 +2028,30 @@ class Compiler:
             elif b == "trap_monster":
                 out.append("Duel.GetLocationCount(tp,LOCATION_MZONE)>0 and %s" % self.trap_monster_can(st))
                 info.append("Duel.SetOperationInfo(0,CATEGORY_SPECIAL_SUMMON,e:GetHandler(),1,0,0)")
-            elif b == "select" and one(st, "source"):
+            elif b in ("select", "select_each") and one(st, "source"):
                 src = one(st, "source")
-                if src["block"] in RELATIONS and any(part["block"] in (
+                if any(part["block"] in (
                         "var", "target", "operated", "cost_cards", "carried", "each", "f_declared", "dice_value")
-                        for part in walk([src])):
+                        for part in walk([src, *st.get("requirements", [])])):
                     continue  # 结算时才选定的来源，发动时还不能检查
                 purpose = self.uses_of("var", st["as"], stmts[i + 1:])
                 pool, scope = self.select_pool(src, purpose)
-                need = self.span(st)[2]
-                if st.get("sum") == "level_eq":
-                    n = self.number(one(st, "sum_n")) if one(st, "sum_n") else str(st["count"])
-                    out.append("%s:CheckWithSumEqual(Card.GetLevel,%s,1,99)" % (pool, n))
-                elif st.get("different") == "yes" and need > 1:
-                    out.append("%s:GetClassCount(Card.GetCode)>=%d" % (pool, need))
+                need = len(st.get("requirements", [])) if b == "select_each" else self.span(st)[2]
+                if b == "select_each":
+                    out.append(f"{pool}:CheckSubGroupEach({self.each_requirements(st)})")
+                elif st.get("sum") == "level_eq":
+                    out.append(self.level_sum_selection(st, pool))
+                elif st.get("different"):
+                    out.append(self.distinct_gate(pool, st, first=i == 0))
                 elif scope:
                     f, mine, theirs = scope
                     out.append("Duel.IsExistingMatchingCard(%s,tp,%s,%s,%d,nil,e,tp)" % (f, mine, theirs, need))
                 else:
                     out.append("#%s>=%d" % (pool, need))
-                if purpose and ACTS[purpose][1]:
+                if purpose and ACTS[purpose["block"]][1]:
                     loc = (scope[1] if scope[1] != "0" else scope[2]) if scope else "0"
-                    info.append("Duel.SetOperationInfo(0,%s,nil,%d,tp,%s)" % (ACTS[purpose][1], need, loc))
-                if purpose == "special_summon":
+                    info.append("Duel.SetOperationInfo(0,%s,nil,%d,tp,%s)" % (ACTS[purpose["block"]][1], need, loc))
+                if purpose and purpose["block"] == "special_summon":
                     out.insert(0, "Duel.GetLocationCount(tp,LOCATION_MZONE)>0")
                     if need > 1:
                         out.insert(0, NO_MULTI_SUMMON)
@@ -1981,15 +2099,12 @@ class Compiler:
                 if ACTS[b][1]:
                     info.append("Duel.SetOperationInfo(0,%s,nil,%d,%s,LOCATION_DECK)" % (ACTS[b][1], src["count"],
                                                                                      PLAYER[src["who"]]))
-            elif b == "create_token":
-                from .compile_tables import ATTRIBUTE_CONST, RACE_CONST
-                code = "id+%d" % self.token_no[id(st)]
-                pos = {"defense": "POS_FACEUP_DEFENSE", "attack": "POS_FACEUP_ATTACK"}[st["position"]]
-                out += ["Duel.GetLocationCount(tp,LOCATION_MZONE)>%d" % (
-                            (st["count"] - 1) if one(st, "count_n") is None else 0),
-                        "Duel.IsPlayerCanSpecialSummonMonster(tp,%s,0,TYPES_TOKEN_MONSTER,%d,%d,%d,%s,%s,%s)" % (
-                            code, st["atk"], st["def"], st["level"], RACE_CONST[st["race"]],
-                            ATTRIBUTE_CONST[st["attribute"]], pos)]
+            elif b in ("create_token", "summon_pack_token"):
+                _, _, can = self.token_summon(st)
+                minimum = 1 if one(st, "count_n") else st["count"]
+                out.extend([f"Duel.GetLocationCount(tp,LOCATION_MZONE)>={minimum}", can])
+                if minimum > 1:
+                    out.append(NO_MULTI_SUMMON)
                 info += ["Duel.SetOperationInfo(0,CATEGORY_TOKEN,nil,%s,0,0)" % self.count_of(st),
                          "Duel.SetOperationInfo(0,CATEGORY_SPECIAL_SUMMON,nil,%s,0,0)" % self.count_of(st)]
         return out, info
@@ -2000,11 +2115,11 @@ class Compiler:
             b = st["block"]
             if b in ACTS and ACTS[b][1]:
                 cats.append(ACTS[b][1])
-            elif b == "select":
+            elif b in ("select", "select_each"):
                 purpose = self.uses_of("var", st["as"], stmts)
-                if purpose and ACTS[purpose][1]:
-                    cats.append(ACTS[purpose][1])
-                    if purpose == "to_hand" and (one(st, "source") or {}).get("where") == "deck":
+                if purpose and ACTS[purpose["block"]][1]:
+                    cats.append(ACTS[purpose["block"]][1])
+                    if purpose["block"] == "to_hand" and (one(st, "source") or {}).get("where") == "deck":
                         cats.append("CATEGORY_SEARCH")
             elif b in ("draw", "damage", "recover"):
                 cats.append({"draw": "CATEGORY_DRAW", "damage": "CATEGORY_DAMAGE", "recover": "CATEGORY_RECOVER"}[b])
@@ -2014,7 +2129,7 @@ class Compiler:
                 cats.append("CATEGORY_DISABLE")
             elif b == "mill_deck":
                 cats.append("CATEGORY_DECKDES")
-            elif b == "create_token":
+            elif b in ("create_token", "summon_pack_token"):
                 cats += ["CATEGORY_TOKEN", "CATEGORY_SPECIAL_SUMMON"]
             elif b == "add_counter":
                 cats.append("CATEGORY_COUNTER")
@@ -2055,6 +2170,33 @@ class Compiler:
         return self.fn("tsplit", "function %%s(c,e,tp)\n\treturn c:IsLocation(%s)%s and %s(c,e,tp)\nend" % (
             LOC[src["where"]], ctl, f))
 
+    def target_selection(self, target, ops, group):
+        """同一组对象共用一份筛选、数量检查和实际选取规则。"""
+        src = one(target, "source")
+        if not src or src["block"] != "all":
+            raise CompileError("「取对象」要从「全部……的卡」里取")
+        purpose = self.uses_of("target", target["as"], ops)
+        hint = ACTS[purpose["block"]][2] if purpose else "HINTMSG_TARGET"
+        ability = self.ability(purpose) if purpose else None
+        n, key = target["count"], target.get("different")
+        mine, theirs = self.sides(src)
+        lines = [f"Duel.Hint(HINT_SELECTMSG,tp,{hint})"]
+        if key and n > 1:
+            ability = " and ".join(x for x in (ability, "c:IsCanBeEffectTarget(e)") if x)
+            f = self.filter_fn(src, ability)
+            pool = f"Duel.GetMatchingGroup({f},tp,{mine},{theirs},nil,e,tp)"
+            gate = enough_classes(pool, key, n)
+            lines += ["local %s=%s" % (group, select_distinct(pool, key, "tp", n, n)), f"Duel.SetTargetCard({group})"]
+        else:
+            f = self.filter_fn(src, ability)
+            gate = f"Duel.IsExistingTarget({f},tp,{mine},{theirs},{n},nil,e,tp)"
+            lines.append(f"local {group}=Duel.SelectTarget(tp,{f},tp,{mine},{theirs},{n},{n},nil,e,tp)")
+        chkc = "false"
+        if n == 1:
+            ctl = {"you": "chkc:IsControler(tp) and ", "opp": "chkc:IsControler(1-tp) and ", "both": ""}[src["who"]]
+            chkc = "chkc:IsLocation(%s) and %s%s(chkc,e,tp)" % (LOC[src["where"]], ctl, f)
+        return gate, lines, chkc
+
     def multi_target_fn(self, node, ops, forced):
         """几组对象：每组 IsExistingTarget / SelectTarget 一次，不支持 chkc（重新选对象的效果看不到）。"""
         gates, info = self.gates(ops)
@@ -2062,17 +2204,11 @@ class Compiler:
             gates = []
         lines, picked = [], []
         for i, t in enumerate(self.targets):
-            src = one(t, "source")
-            if not src or src["block"] != "all":
-                raise CompileError("「取对象」要从「全部……的卡」里取")
-            purpose = self.uses_of("target", t["as"], ops)
-            f = self.filter_fn(src, ACTS[purpose][3] if purpose else None)
-            s_, o_ = self.sides(src)
-            n = t["count"]
-            gates.insert(i, "Duel.IsExistingTarget(%s,tp,%s,%s,%d,nil,e,tp)" % (f, s_, o_, n))
-            lines += ["Duel.Hint(HINT_SELECTMSG,tp,%s)" % (ACTS[purpose][2] if purpose else "HINTMSG_TARGET"),
-                      "local g%d=Duel.SelectTarget(tp,%s,tp,%s,%s,%d,%d,nil,e,tp)" % (i + 1, f, s_, o_, n, n)]
-            picked.append("g%d" % (i + 1))
+            group = "g%d" % (i + 1)
+            gate, selection, _ = self.target_selection(t, ops, group)
+            gates.insert(i, gate)
+            lines += selection
+            picked.append(group)
         lines += ["local g=Group.CreateGroup()"] + ["g:Merge(%s)" % x for x in picked]
         name = "s.target%d" % self.k
         body = ["if chkc then return false end",
@@ -2108,21 +2244,8 @@ class Compiler:
             gates = []                    # 必须发动的效果：不管能不能处理都要发动
         lines, chkc = [], None
         if t is not None:
-            src = one(t, "source")
-            if not src or src["block"] != "all":
-                raise CompileError("「取对象」要从「全部……的卡」里取")
-            purpose = self.uses_of("target", t["as"], ops)
-            f = self.filter_fn(src, ACTS[purpose][3] if purpose else None)
-            s_, o_ = self.sides(src)
-            n = t["count"]
-            if n == 1:
-                ctl = {"you": "chkc:IsControler(tp) and ", "opp": "chkc:IsControler(1-tp) and ", "both": ""}[src["who"]]
-                chkc = "chkc:IsLocation(%s) and %s%s(chkc,e,tp)" % (LOC[src["where"]], ctl,
-                                                                    f if f != "aux.TRUE" else "aux.TRUE")
-            gates.insert(0, "Duel.IsExistingTarget(%s,tp,%s,%s,%d,nil,e,tp)" % (f, s_, o_, n))
-            hint = ACTS[purpose][2] if purpose else "HINTMSG_TARGET"
-            lines += ["Duel.Hint(HINT_SELECTMSG,tp,%s)" % hint,
-                      "local g=Duel.SelectTarget(tp,%s,tp,%s,%s,%d,%d,nil,e,tp)" % (f, s_, o_, n, n)]
+            gate, lines, chkc = self.target_selection(t, ops, "g")
+            gates.insert(0, gate)
         name = "s.target%d" % self.k
         body = []
         if chkc:
@@ -2375,7 +2498,7 @@ class Compiler:
             lines.append("%s:SetCountLimit(1)" % v)
         if mode != "equipped":
             lines.append("%s:SetRange(%s)" % (v, LOC[rng]))
-        special = self.value_fn(code, node["value_cards"]) if node.get("value_cards") else \
+        special = self.value_fn(code, node["value_cards"], node.get("against")) if node.get("value_cards") else \
             self.special_value(code, node.get("against"))
         if special:
             lines.append("%s:SetValue(%s)" % (v, special))
@@ -2467,8 +2590,8 @@ class Compiler:
             self.uses_cost_cards = any(part["block"] == "cost_cards" for part in walk([node]))
             if node.get("block") == "effect":
                 body += self.effect(node, next(d))
-            elif node.get("block") == "continuous":
-                body += self.continuous(node)
+            elif node.get("block") in ("continuous", "immunity"):
+                body += self.continuous(immunity_effect(node) if node["block"] == "immunity" else node)
             elif node.get("block") == "unique":
                 pass
             elif node.get("block") == "destroy_replace":
@@ -2552,6 +2675,7 @@ def check(card):
     problems = []
 
     def visit(node, where):
+        node = canonical_token(node)
         b = BLOCKS.get(node.get("block"))
         if b is None:
             problems.append("%s：不认识的积木 %r" % (where, node.get("block")))
@@ -2562,8 +2686,9 @@ def check(card):
             if count == 1 and len(items) > 1:
                 problems.append("%s「%s」只能放一块积木" % (where, label))
             for child in items:
-                cb = BLOCKS.get(child.get("block"))
-                if cb and not fits(slot, child["block"]):
+                child_key = canonical_token(child).get("block")
+                cb = BLOCKS.get(child_key)
+                if cb and not fits(slot, child_key):
                     problems.append("%s「%s」不能放「%s」" % (where, label, cb.label))
                 visit(child, "%s › %s" % (where, cb.label if cb else "?"))
     for i, eff in enumerate(card.get("effects", [])):

@@ -22,17 +22,22 @@ CARD_VALUES = {
     "location_turn": ("进入当前区域的回合编号", "GetTurnID"),
     "turn_counter_of": ("回合计数", "GetTurnCounter"),
     "overlay_count_of": ("持有的超量素材数量", "GetOverlayCount"),
+    "persistent_target_count": ("持续取为对象的卡数", "GetCardTargetCount"),
+    "mutual_link_count": ("互相连接的怪兽数", "GetMutualLinkedGroupCount"),
 }
 CARD_STATES = {
     "immune": ("不受这个效果影响", "c:IsImmuneToEffect(e)"),
     "disabled": ("处于效果无效状态", "c:IsDisabled()"),
     "in_battle": ("仍与本次战斗有关联", "c:IsRelateToBattle()"),
+    "special_this_turn": ("在本回合特殊召唤过", "c:IsStatus(STATUS_SPSUMMON_TURN)"),
+    "leaving": ("已经确定要离场", "c:IsStatus(STATUS_LEAVE_CONFIRMED)"),
 }
 PREVIOUS_VALUES = {
     "def": ("守备力", "GetPreviousDefenseOnField"),
     "level": ("等级", "GetPreviousLevelOnField"),
     "rank": ("阶级", "GetPreviousRankOnField"),
     "atk": ("攻击力", "GetPreviousAttackOnField"),
+    "sequence": ("区域内的位置编号", "GetPreviousSequence"),
 }
 SHUFFLE_PILES = {
     "deck": ("卡组", "Duel.ShuffleDeck"),

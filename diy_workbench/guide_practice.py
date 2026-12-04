@@ -26,6 +26,14 @@ def exercises():
          new("effect", condition=[new("compare", op=">=", left=[new("count_of", cards=[
              new("all", who="you", where="mzone", filter=[new("f_race", race="dragon")])])], right=[new("num", value=2)])],
              operation=[new("recover", amount=[new("num", value=500)])])),
+        ("选卡 · 属性各异的两只怪兽", "spell", "从自己卡组选两只属性不同的怪兽加入手卡。",
+         new("effect", operation=[new("to_hand", cards=[new("pick", where="deck", count=2, different="attribute",
+                                                            filter=[new("f_kind", kind="monster")])])])),
+        ("取对象 · 卡名不同的两张卡", "spell", "以对方场上卡名不同的两张卡为对象，将其破坏。",
+         new("effect", target=[new("take_target", count=2, different="yes", source=[new("all", who="opp", where="field")])],
+             operation=[new("destroy", cards=[new("target")])])),
+        ("分类抗性 · 仅对方的魔法", "monster", "这张卡不受对方的魔法效果影响。对方的怪兽与陷阱效果仍可影响它。",
+         new("immunity", kind="spell", against="opp")),
     ]
 
 

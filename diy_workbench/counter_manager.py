@@ -133,7 +133,13 @@ class CounterManager:
         dlg = NameCodeDialog("指示物", bool(old), name, old, self.wb.panel)
         while dlg.exec_() == dlg.Accepted:
             try:
-                return counter_catalog.change(pack, old, dlg.number_edit.text().strip(), dlg.title_edit.text(), external, used)
+                index = self.wb._external_numbers(pack)
+                number = dlg.number_edit.text().strip()
+                name = dlg.title_edit.text().strip()
+                requested = counter_code(number) if number else None
+                if requested and requested in (issues := index.name_conflicts({requested: name}, counters=True)):
+                    raise ValueError("指示物 %s：%s" % (requested, issues[requested]))
+                return counter_catalog.change(pack, old, number, name, index.labels(index.counters), used)
             except ValueError as error:
                 QMessageBox.warning(dlg, "指示物设置", str(error))
         return "", []

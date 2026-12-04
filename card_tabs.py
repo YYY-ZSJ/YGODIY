@@ -2262,6 +2262,7 @@ class _CardTabManager:
             return
         source = self.packs[source_index]
         cloned = _json_clone(source)
+        (cloned.get("diy") or {}).pop("project_id", None)
         title = (str(source.get("title") or f"卡包{source_index + 1}") + " 副本").strip()
         cloned["title"] = title
         for source_tab, cloned_tab in zip(source.get("tabs", []), cloned.get("tabs", [])):

@@ -34,6 +34,24 @@ class SandboxTools:
         uid = card_uid or plan.target
         return plan, uid, plan.working_document(uid)
 
+    def resources(self, card_uid=None, query="", limit=30):
+        from .. import store
+        from ..pack_cards import index
+        plan, uid, _ = self.document(card_uid)
+        pack = plan.pack_for(uid)
+        names = store.pack_diy(pack)["counters"]
+        entries = index(pack)
+        def matches(key, name):
+            return query.casefold() in (str(key) + " " + name).casefold()
+        counters = [{"code": code, "name": name} for code, name in names.items() if matches(code, name)]
+        cards = [{"code": code, "name": entry["name"], "token": entry["is_token"]}
+                 for code, entry in entries.items() if "name" in entry and matches(code, entry["name"])]
+        from ygopack.mdpro3 import official_tokens
+        builtins = [{"code": code, "name": rec["name"]} for code, rec in official_tokens().items() if matches(code, rec["name"])]
+        return {"pack": pack.get("title", ""), "counters": counters[:limit], "cards": cards[:limit],
+                "official_tokens": builtins[:limit], "total_official_tokens": len(builtins),
+                "total_counters": len(counters), "total_cards": len(cards)}
+
     def write(self, scenario, card_uid=None, approved=False):
         plan, uid, document = self.document(card_uid)
         text = intent_text(document)
@@ -69,9 +87,8 @@ class SandboxTools:
         scenes = [s for s in suite(document)["scenarios"] if s["effect"] == effect and (scenario_id is None or s["id"] == scenario_id)]
         if not scenes:
             raise ValueError("该编号效果还没有情景，请先用write_test_scenario逐个写入。")
-        diy = document.get("diy") or {}
-        payload = {"_card_uid": uid, "data": {k: copy.deepcopy(v) for k, v in document.get("data", {}).items() if k not in ("image", "_image_ref")},
-                   "diy": {k: copy.deepcopy(diy[k]) for k in ("blocks", "setcodes", "design_text", "script") if k in diy}}
+        from ..pack_cards import thin_card, with_inputs
+        payload = with_inputs(thin_card(document), lambda: plan.pack_for(uid), scenes)
         return SandboxJob(uid, plan, payload, scenes)
 
     def record(self, job, result):
@@ -84,7 +101,8 @@ class SandboxTools:
 
     def evidence(self, card_uid=None):
         plan, uid, document = self.document(card_uid)
-        proof = coverage(document)
+        from ..pack_cards import with_inputs
+        proof = coverage(with_inputs(document, lambda: plan.pack_for(uid)))
         try:
             tab = self.operations._find(uid)[2]
             live = dict(tab, data=self.operations.changes.project.data(tab))
@@ -105,12 +123,18 @@ class SandboxTools:
             created = any((c["kind"] == "card" and c["document"]["_card_uid"] == uid) or
                 (c["kind"] == "pack" and any(t["_card_uid"] == uid for t in c["document"]["tabs"])) for c in plan.creations)
             if plan.state == "pending" and (changed or created):
-                return plan.working_document(uid), True
-        tab = self.operations._find(uid)[2]
-        return dict(tab, data=self.operations.changes.project.data(tab)), False
+                from ..pack_cards import with_inputs
+                document = plan.working_document(uid)
+                return with_inputs(document, lambda: plan.pack_for(uid)), True
+        from ..pack_cards import with_inputs
+        pi, _, tab = self.operations._find(uid)
+        document = dict(tab, data=self.operations.changes.project.data(tab))
+        return with_inputs(document, self.operations._manager().packs[pi], suite(document)["scenarios"]), False
 
-    def progress(self, document):
+    def progress(self, document, pack=None):
+        from ..pack_cards import with_inputs
         tests = suite(document)
+        document = with_inputs(document, pack, tests["scenarios"])
         return {"scenarios": [{k: s[k] for k in ("id", "effect", "name", "template")} for s in tests["scenarios"]],
-                "environment": "virtual_cards 可用 {official_code:卡密} 加载本机原版效果，或用 {name,kind,effects:[积木]} 自定义陪测卡；支持 fzone、pzone 和 lp:[我方,对方]。",
+                "environment": "用 get_pack_resources 查同包卡，search_cards 查官方卡。virtual_cards 的 pack_code 加载同包实际效果，official_code 加载本机官方效果。可测试对方连锁、场地和指示物数量。",
                 **coverage(document, tests)}

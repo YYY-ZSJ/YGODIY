@@ -6,7 +6,7 @@ from PyQt5.QtGui import QPixmap, QFont, QFontDatabase, QColor, QPainter, QTextOp
 
 from PyQt5.QtCore import Qt, QRect, QRectF, QPointF, QRegularExpression, QSize, QThreadPool, QPoint
 from PyQt5.QtSvg import QGraphicsSvgItem, QSvgRenderer
-from customComponents import make_symbol_bar, Worker, AttributeButton, StarButton, CloseButton, LinkButton, ColorButton, CustomTextEdit, CustomLineEdit, CropDialog, ToggleButton, RoundedButton, ColorAdvancedDialog, HelpButton, BatchDialog, RoundedPixmapItem, OutputSettingDialog, HollowHandleStyle, NameSearchDialog
+from customComponents import make_symbol_bar, Worker, AttributeButton, StarButton, CloseButton, LinkButton, ColorButton, CustomTextEdit, CustomLineEdit, CardStatValidator, CropDialog, ToggleButton, RoundedButton, ColorAdvancedDialog, HelpButton, BatchDialog, RoundedPixmapItem, OutputSettingDialog, HollowHandleStyle, NameSearchDialog
 
 
 from infoFetcher import InfoFetcher
@@ -489,8 +489,7 @@ class PastWidget(QWidget):
         self.DEF_hbox.addWidget(self.DEF_label)
         self.DEF_hbox.addWidget(self.DEF_edit)
 
-        regular_exp = QRegularExpression('[0-9?]*')
-        validator = QRegularExpressionValidator(regular_exp, self.ATK_edit)
+        validator = CardStatValidator(self.ATK_edit)
         self.ATK_edit.setValidator(validator)
         self.DEF_edit.setValidator(validator)
 

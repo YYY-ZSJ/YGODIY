@@ -4,7 +4,7 @@ import copy
 import re
 
 from blocks import SCHEMA
-from blocks.catalog import BLOCKS, MAX_CARD_CODE, effect_codes, fits, multi_parts
+from blocks.catalog import BLOCKS, MAX_CARD_CODE, canonical_token, effect_codes, fits, multi_parts
 from blocks.compile import walk
 
 MAX_BLOCKS = 200
@@ -82,7 +82,7 @@ def _parameter(block, name, kind, option, value, path):
     raise ValueError("%s：积木%s的参数%s无效（%r）；%s。" % (path, block.label, name, value, expected))
 
 
-def validate_tree(model, previous=None, custom=()):
+def validate_tree(model, previous=None, custom=(), counter_names=None):
     if not isinstance(model, dict) or model.get("schema") != SCHEMA or not isinstance(model.get("effects"), list):
         raise ValueError('model：必填schema="ygodiy-blocks/0.3"与effects数组，例如{"schema":"ygodiy-blocks/0.3","effects":[]}。')
     retained = {key: copy.deepcopy(value) for key, value in (previous or {}).items() if key not in ("schema", "effects")}
@@ -95,6 +95,7 @@ def validate_tree(model, previous=None, custom=()):
     allowed = {_custom_key(node) for node in custom}
 
     def visit(node, depth, path, slot=None):
+        node = canonical_token(node)
         count[0] += 1
         if depth > max_depth or count[0] > max_blocks:
             raise ValueError(path + "：积木树超过%d层或%d块，请拆分修改。" % (max_depth, max_blocks))
@@ -114,7 +115,14 @@ def validate_tree(model, previous=None, custom=()):
             raise ValueError("%s.%s：积木%s没有此字段；可用键=%s。" % (path, bad, block.key, ",".join(sorted(names))))
         result = block.defaults()
         for name, _, kind, option in block.fields:
-            result[name] = _parameter(block, name, kind, option, node.get(name, result[name]), path + "." + name)
+            value = node.get(name, result[name])
+            if kind == "counter" and counter_names and isinstance(value, str):
+                matches = [code for code, title in counter_names.items() if title == value.strip()]
+                if len(matches) > 1:
+                    raise ValueError(f"本包有多个「{value}」，请从 get_pack_resources 选择具体编号。")
+                if matches:
+                    value = matches[0]
+            result[name] = _parameter(block, name, kind, option, value, path + "." + name)
         for child_slot in block.slots:
             children = node.get(child_slot[0], [])
             if not isinstance(children, list) or (child_slot[3] == 1 and len(children) > 1):

@@ -1,11 +1,11 @@
 import os
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QGraphicsPixmapItem, QFileDialog, QColorDialog, QComboBox, QLabel, QSizePolicy, QSpacerItem, QGraphicsDropShadowEffect, QToolTip
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QPushButton, QToolButton, QGraphicsPixmapItem, QFileDialog, QColorDialog, QComboBox, QLabel, QSizePolicy, QSpacerItem, QGraphicsDropShadowEffect, QToolTip
 
 
 from PyQt5.QtGui import QPixmap, QFont, QColor, QPainter, QTextOption, QTextCursor, QTextBlockFormat, QFontMetricsF, QRegularExpressionValidator, QFontMetrics, QTransform
 
 from PyQt5.QtCore import Qt, QRect, QRectF, QRegularExpression, QSize, QThreadPool, QPoint
-from customComponents import Worker, AttributeButton, StarButton, CloseButton, ColorButton, QLineEdit, QTextEdit, CropDialog, ToggleButton, RoundedButton, ColorAdvancedDialog, RoundedPixmapItem, OutputSettingDialog
+from customComponents import Worker, AttributeButton, StarButton, CloseButton, ColorButton, QLineEdit, QTextEdit, CardStatValidator, CropDialog, ToggleButton, RoundedButton, ColorAdvancedDialog, RoundedPixmapItem, OutputSettingDialog
 
 
 from infoFetcher import RDFetcher
@@ -239,7 +239,9 @@ class RDWidget(QWidget):
         self.rank_bg_color = '#2e3234'
         self.star_undo_color = '#ffffff'
         self.bg_undo_color = '#595959'
-        self.level_box = QHBoxLayout()
+        self.level_panel = QWidget(self)
+        self.level_box = QHBoxLayout(self.level_panel)
+        self.level_box.setContentsMargins(0, 0, 0, 0)
 
         font = self.font()
         metric = QFontMetrics(font)
@@ -283,8 +285,7 @@ class RDWidget(QWidget):
         self.DEF_hbox.addWidget(self.DEF_label)
         self.DEF_hbox.addWidget(self.DEF_edit)
 
-        regular_exp = QRegularExpression('[0-9?]*')
-        validator = QRegularExpressionValidator(regular_exp, self.ATK_edit)
+        validator = CardStatValidator(self.ATK_edit)
         self.ATK_edit.setValidator(validator)
         self.DEF_edit.setValidator(validator)
 
@@ -466,7 +467,9 @@ class RDWidget(QWidget):
         self.rd_layout.addLayout(self.detail_info_hbox)
         self.rd_layout.addLayout(self.MT_type_hbox)
         self.rd_layout.addLayout(self.attribute_hbox)
-        self.rd_layout.addLayout(self.level_box)
+        self.rd_layout.addWidget(self.level_panel)
+        self.link_panel = self._create_link_panel()
+        self.rd_layout.addWidget(self.link_panel)
         self.rd_layout.addLayout(self.ATK_DEF_hbox)
         self.rd_layout.addWidget(self.text_input)
         self.rd_layout.addLayout(self.card_info_hbox)
@@ -481,6 +484,40 @@ class RDWidget(QWidget):
         overframe._add_rd_overframe_button(self)
         rarity._install_rarity_popup_position(getattr(self, 'rare_selector', None))
         customization._install_customization_controls(self)
+
+    def _create_link_panel(self):
+        panel = QWidget(self)
+        row = QHBoxLayout(panel)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.link_rating_label = QLabel('连接值 0', panel)
+        row.addWidget(self.link_rating_label)
+        grid = QGridLayout()
+        row.addLayout(grid)
+        row.addStretch()
+        directions = ((0, 0, '↖'), (0, 1, '↑'), (0, 2, '↗'),
+                      (1, 0, '←'),                (1, 2, '→'),
+                      (2, 0, '↙'), (2, 1, '↓'), (2, 2, '↘'))
+        self.link_buttons = []
+        for y, x, arrow in directions:
+            button = QToolButton(panel)
+            button.setText(arrow)
+            button.setToolTip(f'连接箭头 {arrow}')
+            button.setCheckable(True)
+            grid.addWidget(button, y, x)
+            self.link_buttons.append(button)
+        panel.hide()
+        return panel
+
+    def sync_link_controls(self, is_link, rating, arrow_states):
+        self.level_panel.setVisible(self.card_type == '怪兽卡' and not is_link)
+        self.link_panel.setVisible(is_link)
+        self.DEF_edit.setDisabled(is_link)
+        self.Max_ATK_toggle.setDisabled(is_link)
+        self.Max_ATK_edit.setEnabled(not is_link and self.Max_ATK_flag)
+        if is_link:
+            self.link_rating_label.setText(f'连接值 {rating}')
+            for button, checked in zip(self.link_buttons, arrow_states):
+                button.setChecked(checked)
 
     def init_vis(self):
         if self.check_resource():
@@ -821,9 +858,9 @@ class RDWidget(QWidget):
         controls = (self.detail_info_label, self.race_selector, self.call_way_selector,
                     self.extra_info_selector, getattr(self, "extra_info_selector2", None),
                     getattr(self, "_rd_custom_detail_panel", None), self.attribute_label,
-                    self.level_label, self.level_zero_btn, self.ATK_label, self.ATK_edit,
+                    self.ATK_label, self.ATK_edit,
                     self.DEF_label, self.DEF_edit, self.Max_ATK_label, self.Max_ATK_toggle,
-                    self.Max_ATK_edit, *self.attribute_btn_dict.values(), *self.level_star_btn_list)
+                    self.Max_ATK_edit, *self.attribute_btn_dict.values())
         for widget in controls:
             if widget is not None:
                 widget.setVisible(visible)

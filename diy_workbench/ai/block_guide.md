@@ -48,6 +48,9 @@
 | 从以下效果选择1个适用（处理时选） | operation=[choose(options=[option(text=...,body=[...])])] |
 | 支付1000基本分 | cost=[pay_lp(amount=[num(value=1000)])]；amount是数值槽，不是标量 |
 | 从手卡丢弃1张 | discard(cards=[pick(who=you,where=hand,count=1)]) |
+| 从卡组选2只不同属性的怪兽加入手卡 | to_hand(cards=[pick(where=deck,count=2,different=attribute,filter=[f_kind(kind=monster)])]) |
+| 以对方场上卡名不同的2张卡为对象 | take_target(count=2,different=yes,source=[all(who=opp,where=field)]) 放入对象槽 |
+| 不受对方发动的怪兽、陷阱效果影响 | 顶层使用 immunity(kind=monster+trap,against=opp,activated=yes) |
 | 特殊召唤墓地1只怪兽 | special_summon(cards=[pick(who=you,where=grave,count=1,filter=[f_kind(monster)])]) |
 | 把这张卡除外作为代价 | cost=[banish(cards=[this_card])]；range按实际发动区域填写 |
 | 直到回合结束攻击力上升500 | register(code=EFFECT_UPDATE_ATTACK,reset=end_of_turn,cards=[this_card],value=[num(value=500)]) |
@@ -59,6 +62,8 @@
 
 本参考的样例是已执行沙盒情景与改坏对照的本地样例，不意味着模型新生成的卡也已经验证。
 
-放置、取除、读取指示物数量的积木共用 counter 参数。可填 1～65535 的整数或十六进制编号，例如 "0x342"。同种指示物在许可、上限、代价和效果处理中使用同一编号。
+自定义指示物先用 get_pack_resources 按名查本包登记的编号。add_counter、remove_counter、counter_of 和沙盒断言使用同一个 counter，可在 set_effect_blocks 传同包已登记的唯一全名。新自动编号可放到其他表侧卡；旧编号要让没有许可的表侧卡承载时在 add_counter 填 permit:"grant"。
+把怪兽放进后场用 place(where:"as_spell" 或 "as_trap", to:"you" 或 "opp")。后场发动或永续效果设 range:"szone"，condition 接 as_backrow(kind:"as_spell"/"as_trap")。
+特殊召唤衍生物统一使用 create_token。先查 get_pack_resources，选择本包 token:true 的卡（source=pack）或 official_tokens 中的 MDPro3 内置衍生物（source=official），填入实际的 code 和 name。新建自制衍生物无需单独制卡。作者可在积木内或卡包的衍生物页登记附属资料，卡号自动分配。同一只供多张卡复用；仅本卡使用时，也可直接用 source=inline 写明 name、race、attribute、level、atk、def，由导出器生成记录。
 
 已有整卡脚本积木时保留其函数、回调、返回值及提示文字。ls_program 单独放在 effects 最外层。函数体放 ls_stmt，调用对局操作用 ls_run.call，参数可放变量、常量、函数、表及嵌套调用。多返回值保留显式括号，ls_parens 只取第一个结果。原有中文效果积木仍可直接编写常规效果。整卡脚本的 desc、pdesc 可随规则改动一起编辑，hints 的 index 对应 0～15 的提示编号。token_cards 按顺序保存随包导出的衍生物数据，召唤处理在函数体里编排。
