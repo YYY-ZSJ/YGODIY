@@ -7,7 +7,10 @@
 
 import argparse
 import os
-import shutil
+import json
+import uuid
+import tempfile
+from contextlib import ExitStack
 import sys
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -27,48 +30,49 @@ def main():
     args = ap.parse_args()
 
     assets = args.assets or os.path.join(mdpro3.app_dir(), "制卡器标签页资源")
-    md_dir, source = mdpro3.find_mdpro3()
-    known = {}
-    if md_dir:
-        import json
-        with open(args.manifest, encoding="utf-8") as f:
-            stem = "ygodiy-" + build.slug(json.load(f).get("name") or "DIY") + ".ypk"
-        known = build.known_codes(md_dir, skip_file=stem, expansions=mdpro3.expansions_dir()[0])
-        print("对照的 MDPro3：%s（%s），已有卡号 %d 个" % (md_dir, source, len(known)))
-    else:
-        print("没有找到 MDPro3：不检查卡号是否和官方卡 / 其他扩展冲突")
-
-    out, report = build.build(args.manifest, args.out, assets, known)
-    for line in report.lines():
-        print(line)
-    if not out:
-        print("有错误，没有导出")
+    from ygopack.install import in_expansions, install_file
+    target, note = mdpro3.expansions_dir()
+    md_dir = mdpro3.target_game(target)
+    with open(args.manifest, encoding="utf-8") as f:
+        manifest = json.load(f)
+    if not manifest.get("project_id"):
+        identity = manifest.get("id") or os.path.normcase(os.path.realpath(args.manifest))
+        manifest["project_id"] = uuid.uuid5(uuid.NAMESPACE_URL, "urn:ygodiy:manifest:" + identity).hex
+    root = os.path.dirname(os.path.abspath(args.manifest))
+    output = os.path.abspath(args.out or root)
+    stem = "ygodiy-" + build.slug(manifest.get("name") or "DIY") + ".ypk"
+    destination = os.path.join(output, stem)
+    direct = in_expansions(destination, target)
+    if args.install and not target:
+        print("不能安装：%s" % note)
         return 1
-    print("已导出：%s" % out)
-
-    if not args.no_verify:
-        from ygopack.verify import verify
-        manifest_dir = os.path.dirname(os.path.abspath(args.manifest))
-        import json
-        with open(args.manifest, encoding="utf-8") as f:
-            scenarios = [os.path.join(manifest_dir, p) for p in json.load(f).get("scenarios", [])]
-        ok, lines = verify(out, scenarios)
-        print("—— 测试沙盒验证")
-        for line in lines:
+    known = build.known_codes(md_dir, skip_file=stem, expansions=target)
+    print("已对照本地可读取的 %d 个卡号" % len(known))
+    with ExitStack() as stack:
+        folder = stack.enter_context(tempfile.TemporaryDirectory()) if direct else output
+        out, report = build.build_manifest(manifest, root, folder, assets, known)
+        for line in report.lines():
             print(line)
-        if not ok:
-            print("验证没有通过，没有安装")
+        if not out:
             return 1
-
-    if args.install:
-        target, note = mdpro3.expansions_dir()
-        if not target:
-            print("不能安装：%s" % note)
-            return 1
-        os.makedirs(target, exist_ok=True)
-        dest = os.path.join(target, os.path.basename(out))
-        shutil.copyfile(out, dest)
-        print("已放进 %s（%s）。MDPro3 要重启后才会读到新卡。" % (dest, note))
+        if not args.no_verify:
+            from ygopack.verify import verify
+            scenarios = [os.path.join(root, p) for p in manifest.get("scenarios", [])]
+            ok, lines = verify(out, scenarios)
+            for line in lines:
+                print(line)
+            if not ok:
+                print("验证没有通过，没有安装")
+                return 1
+        if args.install or direct:
+            try:
+                dest = install_file(out, target, md_dir, destination=destination if direct else None)
+            except (ValueError, OSError) as error:
+                print("安装失败：%s" % error)
+                return 1
+            print("已放进 %s（%s）。MDPro3 要重启后才会读到新卡。" % (dest, note))
+        else:
+            print("已导出：%s" % out)
     return 0
 
 

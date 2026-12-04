@@ -9,7 +9,7 @@ from lessons import block_help, lessons
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from blocks import card_queries, catalog, read
+from blocks import card_queries, catalog, read, selection
 from blocks.compile import one
 from effect_model.counters import counter_code, counter_name
 
@@ -38,7 +38,10 @@ def prepare(output):
             for alias in node.names:
                 labels = {k: (v[0],) for k, v in getattr(card_queries, alias.name).items()}
                 definitions.append(f"{alias.name} = {labels!r}")
-    functions = (catalog.multi_parts, catalog.MultiMap, catalog.events_of, one, counter_code, counter_name)
+    labels = {key: (value[0],) for key, value in selection.DISTINCT.items()}
+    definitions.append(f"DISTINCT = {labels!r}")
+    functions = (catalog.multi_parts, catalog.MultiMap, catalog.events_of, catalog.immunity_effect, catalog.token_source, catalog.token_label,
+                 selection.distinct_text, one, counter_code, counter_name)
     definitions.extend(inspect.getsource(f) for f in functions)
     definitions += [f"CODE_NAMES = {dict(data['codes'])!r}", "def code_zh(name): return CODE_NAMES.get(name, name)"]
     for node in tree.body:

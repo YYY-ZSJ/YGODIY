@@ -7,7 +7,7 @@
 import ctypes
 import struct
 
-from ygopack.cardinfo import TYPE_PENDULUM
+from ygopack.cardinfo import TYPE_PENDULUM, TYPE_XYZ
 from .messages import parse, SELECTS
 
 LOC = {"deck": 0x01, "hand": 0x02, "mzone": 0x04, "szone": 0x08, "grave": 0x10, "banished": 0x20,
@@ -24,8 +24,8 @@ DUEL_PSEUDO_SHUFFLE = 0x10
 PROCESSOR_WAITING, PROCESSOR_END = 0x10000000, 0x20000000
 
 QUERY_CODE, QUERY_POSITION, QUERY_LEVEL, QUERY_ATTACK, QUERY_DEFENSE = 0x1, 0x2, 0x10, 0x100, 0x200
-QUERY_OVERLAY_CARD, QUERY_STATUS = 0x10000, 0x80000
-QUERY_FLAGS = QUERY_CODE | QUERY_POSITION | QUERY_LEVEL | QUERY_ATTACK | QUERY_DEFENSE | QUERY_OVERLAY_CARD | QUERY_STATUS
+QUERY_OVERLAY_CARD, QUERY_COUNTERS, QUERY_STATUS = 0x10000, 0x20000, 0x80000
+QUERY_FLAGS = QUERY_CODE | QUERY_POSITION | QUERY_LEVEL | QUERY_ATTACK | QUERY_DEFENSE | QUERY_OVERLAY_CARD | QUERY_COUNTERS | QUERY_STATUS
 STATUS_DISABLED = 0x0001
 
 FILLER = 89631139   # 青眼白龙：没有效果的通常怪兽，用来填卡组
@@ -71,10 +71,10 @@ class Duel:
                 if slot in used["szone"]:
                     raise ValueError("同侧灵摆区重复布置。")
                 used["szone"].add(slot)
-                lines.append(self._add(code, p, "pzone", side, "faceup"))
+                lines.append(self._add(code, p, "pzone", side, "faceup", item))
             for item in zones.get("fzone", []):
                 code, _, pos, _ = self._unpack(item)
-                lines.append(self._add(code, p, "szone", FIELD_SLOT, pos or "faceup"))
+                lines.append(self._add(code, p, "szone", FIELD_SLOT, pos or "faceup", item))
             for zone in ("mzone", "szone"):
                 for item in zones.get(zone, []):
                     code, seq, pos, mats = self._unpack(item)
@@ -84,7 +84,9 @@ class Duel:
                         raise ValueError("玩家%d 的 %s 格子已被占用。" % (p, zone))
                     used[zone].add(seq)
                     pos = pos or ("attack" if zone == "mzone" else "set")
-                    lines.append(self._add(code, p, zone, seq, pos))
+                    if mats and not self.core.card_type(code) & TYPE_XYZ:
+                        raise ValueError(f"卡号 {code} 不是超量怪兽，无法为其布置初始素材。")
+                    lines.append(self._add(code, p, zone, seq, pos, item))
                     for m in mats or []:
                         lines.append(self._add(m, p, "mzone", seq, "attack"))
         self.core.virtual[SETUP_SCRIPT] = ("\n".join(lines) + "\n").encode()
@@ -96,14 +98,20 @@ class Duel:
             return item["code"], item.get("seq"), item.get("pos"), item.get("materials")
         return item, None, None, None
 
-    def _add(self, code, p=0, zone="hand", seq=0, pos=None):
+    def _add(self, code, p=0, zone="hand", seq=0, pos=None, item=None):
         position = POS[pos] if pos else (POS["facedown_defense"] if zone in ("deck", "extra") else POS["attack"])
         if zone in ("hand", "grave", "banished"):
             position = POS["attack"] if zone != "hand" else POS["facedown_defense"]
-        return "Debug.AddCard(%d,%d,%d,%s,%d,%d,true)" % (code, p, p, {
+        add = "Debug.AddCard(%d,%d,%d,%s,%d,%d,true)" % (code, p, p, {
             "deck": "LOCATION_DECK", "hand": "LOCATION_HAND", "mzone": "LOCATION_MZONE", "szone": "LOCATION_SZONE",
             "grave": "LOCATION_GRAVE", "banished": "LOCATION_REMOVED", "extra": "LOCATION_EXTRA",
             "pzone": "LOCATION_PZONE"}[zone], seq or 0, position)
+        counters = item.get("counters") if isinstance(item, dict) else None
+        if not counters:
+            return add
+        from effect_model.counters import counter_code
+        pre = ["Debug.PreAddCounter(tc,%s,%d)" % (counter_code(key), count) for key, count in counters.items()]
+        return "\n".join(["do local tc=" + add, *pre, "end"])
 
     def start(self):
         self.core.dll.start_duel(self.ptr, self.options)
@@ -169,9 +177,12 @@ class Duel:
             level, atk, def_ = struct.unpack_from("<iii", data, p + 8)
             nover, = struct.unpack_from("<i", data, p + 20)
             overlay = list(struct.unpack_from("<%dI" % nover, data, p + 24))
-            status, = struct.unpack_from("<I", data, p + 24 + 4 * nover)
+            offset = p + 24 + 4 * nover
+            ncounter, = struct.unpack_from("<I", data, offset)
+            counters = dict(struct.iter_unpack("<HH", data[offset + 4:offset + 4 + 4 * ncounter]))
+            status, = struct.unpack_from("<I", data, offset + 4 + 4 * ncounter)
             out.append({"code": code, "location": l, "sequence": s, "position": position, "level": level, "atk": atk, "def": def_,
-                        "overlay": overlay, "disabled": bool(status & STATUS_DISABLED)})
+                        "overlay": overlay, "counters": counters, "disabled": bool(status & STATUS_DISABLED)})
             pos += length
             idx += 1
         if zone in ("fzone", "pzone"):

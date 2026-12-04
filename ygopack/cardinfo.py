@@ -63,7 +63,7 @@ def _stat(text, what):
     text = str(text or "").strip()
     if text in ("", "-"):
         return 0
-    if text == "?":
+    if text in ("?", "？"):
         return -2
     try:
         return int(text)
@@ -142,6 +142,8 @@ def _stat_text(value):
 def to_ygodiy(rec):
     """cdb 记录 → 编辑器的卡片数据（from_ygodiy 的反方向），用于导入扩展包。"""
     typ = rec["type"]
+    if typ & TYPE_TOKEN:
+        typ |= TYPE_MONSTER | TYPE_NORMAL  # 部分数据库只记录衍生物位，编辑器统一用怪兽的衍生物卡框。
     text = (rec.get("desc") or "").replace("\r\n", "\n")
     data = {"name": rec["name"], "cardpass": str(rec["code"]), "effect_text": text}
     if not typ & TYPE_MONSTER:
@@ -181,6 +183,13 @@ def model_card(rec):
     if kind != "monster":
         subs = [s for s in subs if s in ("quick", "continuous", "equip", "field", "counter", "ritual")] or ["normal"]
     return {"code": rec["code"], "name": rec["name"], "kind": kind, "subtypes": subs}
+
+
+def referenced_tokens(model, source="pack"):
+    from blocks.catalog import token_source
+    from blocks.compile import walk
+    return {node.get("code", 0) for node in walk((model or {}).get("effects", []))
+            if node["block"] in ("create_token", "summon_pack_token") and token_source(node) == source}
 
 
 def token_records(model, code, ot=3):

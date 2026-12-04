@@ -415,7 +415,7 @@ def _rd_link_overlay_pixmap(width, height, rating, arrow_states):
     arrow_states = tuple(bool(value) for value in arrow_states)
     arrow_mask = sum(1 << index for index, enabled in enumerate(arrow_states) if enabled)
     key = (int(width), int(height), int(rating), arrow_mask)
-    cached = _RD_LINK_OVERLAY_CACHE.get(key)
+    cached = _bounded_cache_get(_RD_LINK_OVERLAY_CACHE, key)
     if cached is not None:
         return cached
 
@@ -433,7 +433,7 @@ def _rd_link_overlay_pixmap(width, height, rating, arrow_states):
                 RD_widget.decrypt_image_qpixmap(f"Rush_Duel/Link_Arrow_{direction}.enc"),
             )
     painter.end()
-    _RD_LINK_OVERLAY_CACHE[key] = pixmap
+    _bounded_cache_put(_RD_LINK_OVERLAY_CACHE, key, pixmap, _RD_IMAGE_RENDER_CACHE_LIMIT)
     return pixmap
 
 
@@ -460,20 +460,22 @@ def _apply_rd_link_visuals(rd_editor, is_link, rating=0, arrow_states=None):
     is_link = bool(is_link)
     rating = max(0, min(8, int(rating or 0)))
     arrow_states = tuple(bool(value) for value in arrow_states)
-    signature = (is_link, rating, arrow_states)
+    monster = rd_editor.card_type == "怪兽卡"
+    signature = (monster, is_link, rating, arrow_states)
     if getattr(rd_editor, "_rd_synced_link_visuals", None) == signature:
         return
     rd_editor._rd_synced_link_visuals = signature
     rd_editor._rd_link_mode = is_link
     rd_editor._rd_link_rating = rating
     rd_editor._rd_link_arrow_states = arrow_states
+    rd_editor.sync_link_controls(is_link, rating, arrow_states)
     overlay = getattr(rd_editor, "_rd_link_overlay_item", None)
     if not is_link:
         if overlay is not None:
             _set_item_visible(overlay, False)
         for name in ("level_item", "ATK_DEF_item", "DEF_number_item"):
-            _set_item_visible(getattr(rd_editor, name, None), True)
-        max_visible = bool(getattr(rd_editor, "Max_ATK_flag", False))
+            _set_item_visible(getattr(rd_editor, name, None), monster)
+        max_visible = monster and bool(getattr(rd_editor, "Max_ATK_flag", False))
         for name in ("Max_ATK_item", "Max_number_item"):
             _set_item_visible(getattr(rd_editor, name, None), max_visible)
         return

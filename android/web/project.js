@@ -123,7 +123,10 @@ function readTree(items, catalog, slot, report, depth = 0) {
   if (!Array.isArray(items)) return [];
   if (depth > 40 || report.count + items.length > 12000) throw Error("积木树过大，请分开导入。");
   const result = [];
-  for (const item of items) {
+  for (const saved of items) {
+    let item = saved;
+    if (saved?.block === "summon_pack_token") item = { ...saved, block: "create_token", source: "pack" };
+    else if (saved?.block === "create_token" && !saved.source) item = { ...saved, source: saved.code ? "pack" : "inline" };
     const def = Object.hasOwn(catalog, item?.block) && catalog[item.block];
     if (
       !def ||

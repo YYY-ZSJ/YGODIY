@@ -28,12 +28,12 @@ def offered(value):
     return {"check": "offered", "card": CODE, "as": "activate", "eq": value}
 
 
-class CardScriptBlocks(unittest.TestCase):
+class BlockDuelCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.core = regression_core()
 
-    def play(self, effects, field, actions, record=SPELL):
+    def play(self, effects, field, actions, record=SPELL, other_scripts=None):
         kind = "spell" if record == SPELL else "monster"
         model = card(CODE, self.id(), kind, effects)
         result = build(model)
@@ -42,8 +42,13 @@ class CardScriptBlocks(unittest.TestCase):
         self.core.add_card(dict(record, code=CODE, name="测试卡", alias=0, setcodes=[]))
         script = result["lua"].encode()
         self.assertEqual(load_check(self.core, CODE, script), (True, []))
+        self.core.overrides.update(other_scripts or {})
         runner = Runner(self.core, {"name": self.id(), "field": field, "actions": actions})
         self.assertTrue(runner.run(), runner.failures)
+        return result
+
+
+class CardScriptBlocks(BlockDuelCase):
 
     def test_mill_effect_cost_and_replacement(self):
         effect = new("effect", type="activate", cost=[new("mill_deck", count=2)], operation=[

@@ -4,7 +4,7 @@ import os
 import time
 
 from PyQt5.QtCore import pyqtSignal
-from PyQt5.QtWidgets import QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 COLUMNS = ("文件", "卡包", "卡数", "大小", "安装时间", "状态")
 BIN_COLUMNS = ("文件", "卡包", "卡数", "卸载时间")
@@ -43,6 +43,12 @@ class InstalledPage(QWidget):
             button.clicked.connect(handler)
             actions.addWidget(button)
         root.addLayout(actions)
+        self.number_issues = QPlainTextEdit()
+        self.number_issues.setReadOnly(True)
+        self.number_issues.setMaximumHeight(125)
+        self.number_issues.setAccessibleName("已安装卡包的编号问题")
+        self.number_issues.hide()
+        root.addWidget(self.number_issues)
         self.rows = []
         self.notice = ""
         root.addWidget(QLabel("回收站"))
@@ -65,7 +71,7 @@ class InstalledPage(QWidget):
         root.addLayout(bin_actions)
         self.bin_rows = []
 
-    def show_packs(self, target, rows):
+    def show_packs(self, target, rows, issues=()):
         self.target.setText("扩展目录：%s" % (target or "没有找到 MDPro3"))
         self.rows = rows
         self.table.setRowCount(len(rows))
@@ -75,7 +81,10 @@ class InstalledPage(QWidget):
                       time.strftime("%Y-%m-%d %H:%M", time.localtime(row["time"])), state)
             for column, value in enumerate(values):
                 self.table.setItem(index, column, QTableWidgetItem(value))
-        self.status.setText(self.notice or "共 %d 个卡包" % len(rows))
+        self.number_issues.setPlainText("\n".join(issues))
+        self.number_issues.setVisible(bool(issues))
+        summary = self.notice or "共 %d 个卡包" % len(rows)
+        self.status.setText(summary + (f" · {len(issues)} 项编号问题" if issues else ""))
         self.notice = ""
 
     def show_bin(self, rows):

@@ -11,7 +11,8 @@ root = Path(SPECPATH)
 sys.path.insert(0, str(root))
 from app_version import VERSION
 
-windows_version = (*map(int, VERSION.split(".")), 0)
+version_parts = tuple(map(int, VERSION.split(".")))
+windows_version = version_parts + (0,) * (4 - len(version_parts))
 version_info = VSVersionInfo(
     ffi=FixedFileInfo(filevers=windows_version, prodvers=windows_version, fileType=1),
     kids=[StringFileInfo([StringTable("040904B0", [

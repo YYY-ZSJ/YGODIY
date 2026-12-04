@@ -122,7 +122,7 @@ class SandboxWorker(QThread):
                     if result["status"] != "通过" and "unreached_assertions" not in result:
                         result["unreached_assertions"] = expected
                     result.update(scenario_id=scene["id"], name=scene["name"], effect=scene["effect"], basis=scene["basis"],
-                        template=scene["template"], revision=revision(self.document), scenario_revision=scenario_revision(scene),
+                        template=scene["template"], revision=revision(self.document), scenario_revision=scenario_revision(scene, self.document),
                         seconds=round(time.monotonic() - started, 3))
                     results.append(result)
                     self.progressed.emit(result)

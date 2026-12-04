@@ -16,6 +16,9 @@
     python -m ygopack.mdpro3 --clear         # 恢复自动查找
 """
 
+from contextlib import closing
+from functools import lru_cache
+
 import json
 import os
 import string
@@ -103,6 +106,31 @@ def find_mdpro3():
     return found[0] if found else (None, None)
 
 
+@lru_cache(maxsize=4)
+def _token_rows(path, size, mtime):
+    from . import sqlite
+    from .cardinfo import TYPE_TOKEN
+    fields = ("code", "name", "type", "level", "race", "attribute", "atk", "def", "alias")
+    query = ("SELECT d.id,t.name,d.type,d.level,d.race,d.attribute,d.atk,d.def,d.alias "
+             "FROM datas d JOIN texts t ON t.id=d.id WHERE (d.type & ?) != 0 ORDER BY t.name,d.id")
+    with closing(sqlite.connect(path, readonly=True)) as db:
+        return {row[0]: dict(zip(fields, row)) for row in db.query(query, (TYPE_TOKEN,))}
+
+
+def official_tokens(md_dir=None):
+    """按卡号读取本机中文卡库里的衍生物，包含同名的不同编号。"""
+    from . import sqlite
+    md_dir = md_dir or find_mdpro3()[0]
+    if not md_dir:
+        return {}
+    path = os.path.join(md_dir, "Data", "locales", "zh-CN", "cards.cdb")
+    try:
+        stat = os.stat(path)
+        return _token_rows(path, stat.st_size, stat.st_mtime_ns)
+    except (OSError, sqlite.DatabaseError):
+        return {}
+
+
 def official_setnames(md_dir=None):
     """MDPro3 的官方字段：[(编号, 中文名, 日文名)]，读 Data/locales/zh-CN/strings.conf 的 !setname 行。"""
     return _official_names("!setname ", md_dir)
@@ -130,6 +158,14 @@ def _official_names(prefix, md_dir):
             zh, _, jp = names.partition("\t")
             out.append((code.lower(), zh.strip(), jp.strip()))
     return out
+
+
+def target_game(expansions):
+    if expansions:
+        parent, folder = os.path.split(os.path.abspath(expansions))
+        if folder.casefold() == "expansions" and is_mdpro3_dir(parent):
+            return parent
+    return find_mdpro3()[0]
 
 
 def expansions_dir():

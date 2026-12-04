@@ -12,9 +12,11 @@ TYPE_SPELL, TYPE_TRAP, TYPE_PENDULUM = 0x2, 0x4, 0x1000000
 TYPE_EXTRA = 0x40 | 0x2000 | 0x800000 | 0x4000000   # 融合、同调、超量、连接
 
 
-def load_check(core, code, script=None):
+def load_check(core, code, script=None, companions=None):
     """返回 (脚本是否被加载, 错误列表)。script 给出时用它代替这张卡的脚本。"""
-    core.overrides = {code: script} if script is not None else {}
+    core.overrides = dict(companions or {})
+    if script is not None:
+        core.overrides[code] = script
     core.requested.clear()
     core.errors.clear()
     typ = core.card_type(code)

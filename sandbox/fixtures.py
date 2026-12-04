@@ -66,24 +66,74 @@ def _fusion_recipe(definition, ref, filler):
     return new("fusion_materials", count=1, **dict(zip(("first", "second", "third"), names)))
 
 
-def prepare(core, own_code, definitions, allowed_real):
+def install_pack_inputs(core, inputs, token_refs=(), official_refs=()):
+    from diy_workbench.store import generate
+    from ygopack.cardinfo import TYPE_EFFECT, TYPE_PENDULUM, TYPE_SPELL, TYPE_TRAP, TYPE_TOKEN, token_records
+    installed = {}
+    for code in official_refs:
+        if str(code) in inputs or not core.card_type(code) & TYPE_TOKEN:
+            raise ValueError(f"卡号 {code} 不是当前内核里的内置衍生物。")
+    for key, entry in inputs.items():
+        code = int(key)
+        if "error" in entry:
+            raise ValueError(entry["error"])
+        if "token" in entry:
+            rec = entry["token"]
+        else:
+            result = generate(copy.deepcopy(entry["card"]))
+            if result.error:
+                raise ValueError(f"本包陪测卡 {code} 编译失败：{result.error}")
+            rec = result.rec
+            diy = entry["card"]["diy"]
+            if diy.get("alias") and diy.get("alias_mode", "rule") != "rule":
+                alias = int(diy["alias"])
+                if alias not in core.cdb and str(alias) not in inputs:
+                    raise ValueError(f"本包异画卡 {code} 缺少原卡 {alias}。")
+                rec["alias"] = alias
+            elif rec["type"] & (TYPE_EFFECT | TYPE_PENDULUM | TYPE_SPELL | TYPE_TRAP) and not (
+                    diy.get("script") or result.model.get("effects") or result.model.get("summon")):
+                raise ValueError(f"本包陪测卡「{rec['name']}」({code}) 尚未编写效果，请先补上积木或脚本。")
+            elif result.lua:
+                core.overrides[code] = result.lua.encode("utf-8")
+            for token in token_records(result.model, code):
+                core.add_card(token)
+        if rec["code"] != code:
+            raise ValueError(f"本包陪测卡 {code} 的卡号与快照不符。")
+        core.add_card(rec)
+        installed[code] = rec["name"]
+    for code in token_refs:
+        if code not in installed or not core.card_type(code) & TYPE_TOKEN:
+            raise ValueError(f"卡号 {code} 不是本包可用的衍生物。")
+    return installed
+
+
+def prepare(core, own_code, definitions, pack_cards=None):
     from blocks import SCHEMA, build, type_bits
     from blocks.lua_guard import problems
     from ygopack.cardinfo import model_card, TYPE_EFFECT, TYPE_PENDULUM, TYPE_SPELL, TYPE_TRAP
     codes = {"self": own_code}
     definitions = dict(definitions, __filler__={"name": "虚拟填充卡", "level": 1})
+    pack_cards = pack_cards or {}
+    def official_card(code):
+        if code == own_code or code in pack_cards or code in core.overrides or code not in core.cdb:
+            raise ValueError(f"卡号 {code} 无法作为本地官方陪测卡；主测卡用 self，同包卡用 pack_code。")
+        row = core.cdb[code]
+        if row[3] & (TYPE_EFFECT | TYPE_PENDULUM | TYPE_SPELL | TYPE_TRAP):
+            script = "script/c%d.lua" % (row[1] or code)
+            if script not in core.zip.NameToInfo:
+                raise ValueError("本地脚本库缺少 %s。" % script)
+        return code
+
     code = VIRTUAL_CODE_START
     for key in sorted(definitions):
         official = definitions[key].get("official_code")
         if official is not None:
-            if official == own_code or official not in core.cdb:
-                raise ValueError("%s：本地官方卡库找不到陪测卡 %s，主测卡请用 self。" % (key, official))
-            row = core.cdb[official]
-            if row[3] & (TYPE_EFFECT | TYPE_PENDULUM | TYPE_SPELL | TYPE_TRAP):
-                script = "script/c%d.lua" % (row[1] or official)
-                if script not in core.zip.NameToInfo:
-                    raise ValueError("%s：本地脚本库缺少 %s。" % (key, script))
-            codes[key] = official
+            codes[key] = official_card(official)
+        elif "pack_code" in definitions[key]:
+            pack_code = definitions[key]["pack_code"]
+            if pack_code not in pack_cards or pack_code == own_code:
+                raise ValueError(f"{key}：本包找不到陪测卡 {pack_code}，引用主测卡请用 self。")
+            codes[key] = pack_code
         else:
             while code in core.cdb or code == own_code:
                 code += 1
@@ -93,12 +143,12 @@ def prepare(core, own_code, definitions, allowed_real):
     def ref(value):
         if isinstance(value, str) and value in codes:
             return codes[value]
-        if type(value) is int and value in allowed_real:
-            return value
-        raise ValueError("未知引用或原文未明示的真实卡号：%s" % value)
+        if type(value) is int:
+            return official_card(value)
+        raise ValueError("未知陪测引用：%s，请使用 self 或已声明的陪测名称。" % value)
 
     for key, definition in definitions.items():
-        if "official_code" in definition:
+        if "official_code" in definition or "pack_code" in definition:
             continue
         code = codes[key]
         rec = card_record(code, definition)
@@ -130,6 +180,8 @@ def lower_field(field, ref, filler):
                 if isinstance(entry, dict):
                     item = {k: copy.deepcopy(v) for k, v in entry.items() if k not in ("ref", "repeat")}
                     item["code"] = ref(entry["ref"])
+                    if "materials" in entry:
+                        item["materials"] = [ref(material) for material in entry["materials"]]
                     for index in range(entry.get("repeat", 1)):
                         clone = dict(item)
                         if "seq" in clone:

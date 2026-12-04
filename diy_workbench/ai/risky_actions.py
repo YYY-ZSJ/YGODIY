@@ -50,7 +50,8 @@ class RiskyActions:
         for tab in pack.get("tabs", []):
             document = dict(tab, data=self.project.data(tab))
             if ((document.get("diy") or {}).get("blocks") or {}).get("effects"):
-                proof = coverage(document)
+                from ..pack_cards import with_inputs
+                proof = coverage(with_inputs(document, pack))
                 if not proof["verified"]:
                     rows.append("%s：测试通过 %d/%d 项" % (tab.get("title", ""), proof["passed"], proof["total"]))
         return rows

@@ -26,7 +26,7 @@ from effect_model import SCHEMA_V01, upgrade
 from effect_model.counters import clean_names
 from ygopack import cardinfo
 
-DEFAULT_PACK = {"author": "", "ot": 3, "code_start": 100001000, "code_step": 100, "setnames": {}, "counters": {}, "text_source": "card"}
+DEFAULT_PACK = {"author": "", "ot": 3, "code_start": 100001000, "code_step": 100, "project_id": "", "setnames": {}, "counters": {}, "tokens": [], "text_source": "card"}
 
 
 class NotSupported(ValueError):
@@ -100,6 +100,11 @@ def pack_diy(pack):
         out["setnames"] = dict(out.get("setnames") or {})
         out["counters"] = clean_names(out.get("counters"))
     return out
+
+
+def pack_tokens(pack):
+    """卡包附属衍生物使用同一套卡片数据和资源格式，但不占编辑器的卡片标签。"""
+    return ((pack or {}).get("diy") or {}).get("tokens") or ()
 
 
 def set_pack_diy(pack, diy):
@@ -284,8 +289,9 @@ def text_matches(card_text, generated):
 def manifest(pack, tabs):
     """把一个卡包组装成 ygopack 的清单（内存里的 dict）。"""
     diy = pack_diy(pack)
+    from .token_catalog import export_tokens
     cards = []
-    for tab in tabs:
+    for tab in chain(tabs, export_tokens(pack, tabs)):
         data = tab.get("data") or {}
         cdiy = card_diy(tab)
         entry = {"card": data, "setcodes": list(cdiy.get("setcodes", []))}
@@ -311,21 +317,27 @@ def manifest(pack, tabs):
             model, rec, _ = full_model(tab)
             entry["effect"] = model
         cards.append(entry)
-    return {"name": pack.get("title") or "DIY", "author": diy.get("author", ""), "ot": diy.get("ot", 3),
+    return {"name": pack.get("title") or "DIY", "project_id": diy["project_id"], "author": diy.get("author", ""), "ot": diy.get("ot", 3),
             "setnames": diy["setnames"], "counters": diy["counters"], "text_source": diy["text_source"], "cards": cards}
 
 
-def assign_codes(tabs, start, step):
-    """按卡片顺序分配卡号：返回 [(tab, 新卡号)]，由调用方写进卡片（当前卡要经过编辑器）。"""
-    return [(tab, start + i * step) for i, tab in enumerate(tabs)]
-
-
-def free_code_start(start, step, count, known):
-    """卡号段和已有的卡（官方卡、别的扩展包）冲突时，往后按 1000 找第一个整段都没被占用的起点。"""
-    s = start
-    while any(s + i * step in known for i in range(count)):
-        s += 1000
-    return s
+def assign_codes(tabs, start, step, reserved=()):
+    """保持卡片顺序，跳过卡包衍生物及旧积木占用的编号。"""
+    from ygopack.build import STRINGID_LIMIT
+    if start < 1 or step < 1:
+        raise ValueError("卡号起点和间隔须大于零。")
+    used, result, code = set(reserved), [], start
+    for tab in tabs:
+        diy = tab.get("diy") or {}
+        extra = len(cardinfo.token_records(diy.get("blocks") or diy.get("effect"), 0))
+        while any(n in used for n in range(code, code + extra + 1)):
+            code += step
+        if code + extra > STRINGID_LIMIT:
+            raise ValueError("所选卡号段已用尽，请调低卡号起点或间隔。")
+        result.append((tab, code))
+        used.update(range(code, code + extra + 1))
+        code += step
+    return result
 
 
 def next_setcode(setnames, used=()):

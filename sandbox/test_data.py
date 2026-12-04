@@ -8,7 +8,7 @@ from .test_templates import TEMPLATES, apply_template, required
 
 MAX_SCENARIOS = 60
 MAX_INTENTS = 30
-CHECKS = {"count", "lp", "atk", "def", "level", "disabled", "faceup", "overlay", "event", "drawn", "offered"}
+CHECKS = {"count", "lp", "atk", "def", "level", "disabled", "faceup", "overlay", "counter", "event", "drawn", "offered"}
 COMMANDS = {"activate", "summon", "spsummon", "mset", "sset", "reposition", "attack", "battle", "main2", "end_turn", "flip"}
 ZONES = {"deck", "hand", "grave", "banished", "extra", "mzone", "szone", "fzone", "pzone"}
 OFFERED = {"activate", "summon", "spsummon", "reposition", "mset", "sset", "attack", "chain", "battle_phase"}
@@ -23,7 +23,13 @@ def intent_text(document):
     return (document.get("diy") or {}).get("design_text") or (document.get("data") or {}).get("effect_text", "")
 
 
-def scenario_revision(scene):
+def scenario_revision(scene, document=None):
+    from diy_workbench.pack_cards import inputs_for
+    document = document or {}
+    inputs = document.get("_pack_inputs", {})
+    used = inputs_for(document, scene, lambda code: inputs.get(str(code), {"error": "未载入"}))
+    if used:
+        return digest([scene, used])
     fixtures = scene.get("virtual_cards") or {}
     if any(card.get("subtype") == "fusion" for card in fixtures.values()):
         # 旧虚拟融合怪兽没有素材手续，旧的「不能发动」也须重测。
@@ -37,7 +43,7 @@ def revision(document):
     diy = document.get("diy") or {}
     value = {"card_uid": document.get("_card_uid"), "data": {k: document.get("data", {}).get(k) for k in fields},
              "blocks": diy.get("blocks"), "setcodes": diy.get("setcodes", [])}
-    for key in ("design_text", "script"):
+    for key in ("design_text", "script", "alias", "alias_mode", "effect"):
         if diy.get(key):
             value[key] = diy[key]
     return digest(value)
@@ -47,12 +53,12 @@ def suite(document):
     return copy.deepcopy((document.get("diy") or {}).get("tests") or {"version": 1, "scenarios": [], "results": []})
 
 
-def _reference(value, names, path):
-    if isinstance(value, dict) and set(value) - {"ref", "player", "in", "repeat", "pos", "seq"}:
+def _reference(value, names, path, extra=()):
+    if isinstance(value, dict) and set(value) - {"ref", "player", "in", "repeat", "pos", "seq", *extra}:
         raise ValueError(path + "：引用包含未知字段。")
     value = value.get("ref") if isinstance(value, dict) else value
     if not ((isinstance(value, str) and value in names) or (type(value) is int and 0 < value < 0x100000000)):
-        raise ValueError(path + "：须为self、虚拟卡引用或原文明确引用的卡片密码。")
+        raise ValueError(path + "：须为self、虚拟卡引用或本地实卡的卡片密码。")
 
 
 def _definitions(definitions):
@@ -61,13 +67,14 @@ def _definitions(definitions):
     from .fixtures import card_record, helper_effects
     for key, definition in definitions.items():
         if not isinstance(key, str) or not isinstance(definition, dict) or set(definition) - {
-                "name", "kind", "subtype", "attribute", "race", "level", "atk", "def", "setcodes", "helper", "source", "materials", "effects", "official_code"}:
+                "name", "kind", "subtype", "attribute", "race", "level", "atk", "def", "setcodes", "helper", "source", "materials", "effects", "official_code", "pack_code"}:
             raise ValueError("虚拟卡可指定官方卡号、属性、效果积木或辅助设施。")
         try:
-            if "official_code" in definition:
-                code = definition["official_code"]
-                if set(definition) != {"official_code"} or type(code) is not int or not 0 < code <= 0xffffffff:
-                    raise ValueError("引用官方卡只填 official_code 正整数，属性和效果由本地卡库提供。")
+            if "official_code" in definition or "pack_code" in definition:
+                source = "pack_code" if "pack_code" in definition else "official_code"
+                code = definition[source]
+                if set(definition) != {source} or type(code) is not int or not 0 < code <= 0xffffffff:
+                    raise ValueError(f"引用真实卡只填 {source} 正整数，卡片资料和效果由对应卡库提供。")
                 continue
             if "effects" in definition:
                 from blocks import SCHEMA
@@ -91,6 +98,27 @@ def _definitions(definitions):
     return set(definitions) | {"self"}
 
 
+def _field_resources(item, zone, names):
+    if "materials" in item:
+        materials = item["materials"]
+        if zone != "mzone" or not isinstance(materials, list) or len(materials) > 16:
+            raise ValueError("初始超量素材只可放在怪兽区的超量怪兽下，最多16张。")
+        for ref in materials:
+            if isinstance(ref, dict):
+                raise ValueError("每张超量素材请填写名称引用或卡号。")
+            _reference(ref, names, "materials")
+    if "counters" in item:
+        from effect_model.counters import counter_code
+        values = item["counters"]
+        if zone not in ("mzone", "szone", "pzone", "fzone") or item.get("pos", "set" if zone == "szone" else "attack") == "set":
+            raise ValueError("初始指示物须放在场上的表侧卡上。")
+        if not isinstance(values, dict) or len(values) > 16 or any(type(v) is not int or not 1 <= v <= 65535 for v in values.values()):
+            raise ValueError("counters 须为指示物编号到数量（1～65535）的映射，最多16种。")
+        item["counters"] = {counter_code(k): v for k, v in values.items()}
+        if len(item["counters"]) != len(values):
+            raise ValueError("初始指示物重复使用了同一编号。")
+
+
 def _field(field, names):
     if not isinstance(field, dict) or set(field) - {"0", "1"}:
         raise ValueError("field须以字符串0、1为双方编号。")
@@ -103,10 +131,11 @@ def _field(field, names):
             capacity = {"mzone": 5, "szone": 5, "fzone": 1, "pzone": 2}.get(zone, 40)
             occupied = 0
             for item in cards:
-                _reference(item, names, "field." + zone)
+                _reference(item, names, "field." + zone, ("materials", "counters"))
                 if isinstance(item, dict):
-                    if set(item) - {"ref", "repeat", "pos", "seq"} or type(item.get("repeat", 1)) is not int or not 1 <= item.get("repeat", 1) <= 40:
-                        raise ValueError("布场卡片只支持ref/repeat/pos/seq。")
+                    if set(item) - {"ref", "repeat", "pos", "seq", "materials", "counters"} or type(item.get("repeat", 1)) is not int or not 1 <= item.get("repeat", 1) <= 40:
+                        raise ValueError("布场卡片支持 ref、repeat、pos、seq、materials、counters，重复张数须在 1～40 之间。")
+                    _field_resources(item, zone, names)
                     if item.get("pos", "attack") not in ("attack", "defense", "set"):
                         raise ValueError("pos须为attack/defense/set。")
                     if "seq" in item and (type(item["seq"]) is not int or not 0 <= item["seq"] < min(5, capacity) or item["seq"] + item.get("repeat", 1) > min(5, capacity)):
@@ -147,11 +176,18 @@ def _expectations(expectations, names):
     for index, check in enumerate(expectations):
         if not isinstance(check, dict) or check.get("check") not in CHECKS or len({"eq", "ge", "le"}.intersection(check)) != 1:
             raise ValueError("expect[%d]须为已开放检查并且只填eq/ge/le中的一项。" % index)
-        if set(check) - {"check", "player", "card", "in", "eq", "ge", "le", "as", "name", "effect", "from"}:
+        if set(check) - {"check", "player", "card", "in", "eq", "ge", "le", "as", "name", "effect", "from", "counter"}:
             raise ValueError("expect[%d]含未知字段。" % index)
         if check["check"] in {"count", "atk", "def", "level", "faceup", "disabled", "overlay"} and (
                 (check["check"] == "count" and check.get("in") not in ZONES) or (check["check"] != "count" and "card" not in check)):
             raise ValueError("count须填区域in；数值及卡片状态检查须填card。")
+        if check["check"] == "counter":
+            from effect_model.counters import counter_code
+            if "card" not in check:
+                raise ValueError("检查指示物数量须指定 card 和 counter。")
+            check["counter"] = counter_code(check.get("counter"))
+        elif "counter" in check:
+            raise ValueError("只有指示物数量检查可以填写 counter。")
         if check.get("in") is not None and check["in"] not in ZONES:
             raise ValueError("expect.in包含未知区域。")
         if "card" in check:
@@ -226,7 +262,7 @@ def coverage(document, tests=None):
     results = {r["scenario_id"]: r for r in tests.get("results", [])}
     def state(scene):
         result = results.get(scene["id"], {})
-        if result and (result.get("revision") != current or result.get("scenario_revision") != scenario_revision(scene)):
+        if result and (result.get("revision") != current or result.get("scenario_revision") != scenario_revision(scene, document)):
             return "过期"
         return result.get("status", "未验证")
     rows = []

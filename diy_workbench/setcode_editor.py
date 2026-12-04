@@ -66,7 +66,11 @@ class SetcodeEditor:
         if pack is None:
             return None
         names = store.pack_diy(pack)["setnames"]
-        used = self.wb._taken_setcodes(pack)
+        try:
+            used = self.wb._taken_setcodes(pack)
+        except (ValueError, OSError) as error:
+            QMessageBox.warning(self.wb.panel, "字段编号核查", str(error))
+            return None
         if old:
             if old not in names:
                 return None
@@ -79,7 +83,13 @@ class SetcodeEditor:
                 return None
             name = dlg.title_edit.text().strip()
             try:
+                index = self.wb._external_numbers(pack)
+                used = self.wb._taken_setcodes(pack, index)
                 code = dlg.number_edit.text().strip() or store.next_setcode(names, used)
+                key = hex(setnames.field_number(code))
+                conflict = index.name_conflicts({key: name.strip()}).get(key)
+                if conflict:
+                    raise ValueError("字段 %s：%s" % (key, conflict))
                 reviews = self._change(pack, old, code, name, used)
             except ValueError as error:
                 QMessageBox.warning(dlg, "字段设置", str(error))

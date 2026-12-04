@@ -437,6 +437,15 @@ class Runner:
                 return
             val = {"atk": card["atk"], "def": card["def"], "level": card["level"], "disabled": card["disabled"],
                    "faceup": bool(card["position"] & 0x5), "overlay": len(card["overlay"])}[kind]
+        elif kind == "counter":
+            from effect_model.counters import counter_code
+            code = counter_code(c["counter"])
+            card = self.find_card(c)
+            what = f"玩家{p} 的 {self.core.name(c['card'])} 上 {code} 指示物数量"
+            if card is None:
+                self.fail(what + "：找不到这张卡")
+                return
+            val = card["counters"].get(int(code, 16), 0)
         elif kind == "win":
             wins = [m for m in self.duel.log if m["type"] == "win"]
             val = bool(wins) and wins[-1]["player"] == p

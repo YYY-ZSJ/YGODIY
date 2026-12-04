@@ -7,10 +7,11 @@ import os
 
 from .catalog import (
     ATTRIBUTES, CMPS, counter_name, KINDS, PHASES, PLAYERS, RACES, RANGES, SUBTYPES, SUMMON_METHODS, TO_POSITIONS, ZONES, code_zh,
-    CARD_LOCATIONS, EVENTS, REASONS, MultiMap, events_of, multi_parts,
+    token_source, token_label, BACKROW_TYPES, CARD_LOCATIONS, EVENTS, REASONS, MultiMap, events_of, immunity_effect, multi_parts,
 )
 from .compile import one
 from .card_queries import CAPABILITIES, CARD_STATES, CARD_VALUES, PREVIOUS_VALUES, RELATIONS, SHUFFLE_PILES
+from .selection import DISTINCT, distinct_text
 
 ZONE_ZH = MultiMap(dict(ZONES, mzone="场上"), "·",
                    alias={"mzone": "场上", "szone": "场上", "fzone": "场上", "pzone": "场上", "field": "场上"})
@@ -98,6 +99,7 @@ EVENT_READ = {"summon": ("这张卡召唤", "的场合"), "spsummon": ("这张�
               "monster_damage_step_end": ("{w}的怪兽进行战斗的伤害步骤结束", "时"),
               "chain_solved": ("{w}的卡的效果处理完", "时"), "chain_negated": ("{w}的卡的发动被无效", "时"),
               "chain_end": ("连锁处理完", "时"), "bp_start": ("{w}战斗阶段开始", "时"),
+              "chain_disabled": ("{w}的卡的效果在连锁中被无效", "时"), "break_effect": ("同一效果分步处理之间", ""),
               "cards_set": ("{w}把魔法·陷阱卡盖放", "的场合"), "monsters_set": ("{w}把怪兽里侧守备表示盖放", "的场合"),
               "pos_changed": ("{w}的怪兽的表示形式变更", "的场合"), "detached": ("{w}的超量素材被取除", "的场合"),
               "recovered": ("{w}回复基本分", "的场合"), "equipped": ("{w}的卡被装备装备卡", "的场合"),
@@ -113,6 +115,7 @@ ACT_ZH = {"draw": "抽卡的数量", "spsummon": "特殊召唤的次数", "summo
 ANNOUNCE_ZH = {"attribute": "属性", "race": "种族", "type": "卡的种类", "level": "等级", "card": "卡名", "number": "数字", "race_or_attr": "种族或者属性"}
 SS_HOW = {"attack": "表侧攻击表示", "defense": "守备表示", "facedown": "里侧守备表示"}
 VAR_DONE = {}             # 记下的卡被处理过了：名字 → 动词（读一张卡时从头记）
+BACKROW_NAMES = dict(BACKROW_TYPES)
 PLACE_VERB = {"szone": "在自己场上表侧表示放置", "fzone": "在自己的场地区域表侧表示放置", "pzone": "在自己的灵摆区域放置"}
 FUSION_MATS_ZH = {"hf": "手卡·场上", "hfg": "手卡·场上·墓地", "hfd": "手卡·场上·卡组", "hand": "手卡", "field": "场上"}
 RITUAL_FROM_ZH = {"hand": "手卡", "hand_grave": "自己的手卡·墓地", "hand_deck": "自己的手卡·卡组"}
@@ -148,6 +151,11 @@ def filter_noun(filters, default="卡"):
         b = f["block"]
         if b == "f_kind":
             kind = "怪兽" if f["kind"] == "monster" else KIND_NAMES[f["kind"]]
+        elif b == "f_listed_material":
+            pre.append("素材栏明确记载了「%s」的" % (f.get("name") or f["code"]))
+        elif b == "f_link_zone":
+            origin = Reader().cards(one(f, "card")) if one(f, "card") else "这张卡"
+            pre.append("%s在%s连接箭头所指区域的" % ("移动前" if f["when"] == "previous" else "现在", origin))
         elif b == "f_subtype":
             sub.append(f["subtype"])
         elif b == "f_race":
@@ -357,13 +365,13 @@ class Reader:
     def qty(self, node, noun):
         """选卡的张数：「2只」「最多2只」「这个回合自己抽卡的数量的」。"""
         n = one(node, "count_n")
-        if n is not None and n["block"] == "num":
-            return "%s%d%s" % ("最多" if node.get("upto") == "yes" else "", n["value"], measure(noun))
-        if n is not None and n["block"] == "count_of":       # 「对方场上的怪兽数量的怪兽」
-            return "%s数量的" % self.cards(one(n, "cards"))
-        if n is not None:
-            return "%s的" % self.number(n)
-        return "%s%d%s" % ("最多" if node.get("upto") == "yes" else "", node["count"], measure(noun))
+        if n is None or n["block"] == "num":
+            quantity = "%d%s" % (node["count"] if n is None else n["value"], measure(noun))
+        elif n["block"] == "count_of":
+            quantity = "%s数量的" % self.cards(one(n, "cards"))
+        else:
+            quantity = "%s的" % self.number(n)
+        return distinct_text(node) + ("最多" if node.get("upto") == "yes" else "") + quantity
 
     def count_text(self, node, unit):
         n = one(node, "count_n")
@@ -519,7 +527,7 @@ class Reader:
         if b == "sum_of":
             return "%s的%s合计" % (self.cards(one(node, "cards")), STAT_ZH[node["stat"]])
         if b == "name_kinds":
-            return "%s的卡名的种类数" % self.cards(one(node, "cards"))
+            return "%s的%s的种类数" % (self.cards(one(node, "cards")), DISTINCT[node.get("property", "yes")][0])
         if b == "count_of":
             return "%s的数量" % self.cards(one(node, "cards"))
         if b == "lp_of":
@@ -544,6 +552,8 @@ class Reader:
         if node is None:
             return "（什么条件？）"
         b = node["block"]
+        if b == "as_backrow":
+            return "这张卡当作%s在魔法与陷阱区域表侧表示存在" % BACKROW_NAMES[node["kind"]]
         if b == "compare":
             op = node["op"]
             left, right = self.number(one(node, "left")), self.number(one(node, "right"))
@@ -632,6 +642,7 @@ class Reader:
             activated = any(x["block"] == "f_activated_effect" for x in vcards)
             vcards = [x for x in vcards if x["block"] != "f_activated_effect"]
             noun = filter_noun(vcards) if vcards else "卡"
+            noun = {"opp": "对方的", "other": "这张卡以外的"}.get(against, "") + noun
             if code == "EFFECT_IMMUNE_EFFECT":
                 return "%s%s不受%s%s的效果影响" % (subject, span, noun, "发动" if activated else "")
             if code == "EFFECT_INDESTRUCTABLE_EFFECT":
@@ -680,7 +691,9 @@ class Reader:
             how = ("在对方场上" if st.get("to") == "opp" else "") + SS_HOW.get(st.get("position"), "")
             return "%s%s特殊召唤" % ("无视召唤条件" if st.get("ignore") == "yes" else "", how)
         if b == "place":
-            return PLACE_VERB[st.get("where") or "szone"]
+            where = st.get("where") or "szone"
+            verb = PLACE_VERB.get(where) or ("当作%s在自己的魔法与陷阱区域表侧表示放置" % BACKROW_NAMES[where])
+            return verb.replace("自己", "对方") if st.get("to") == "opp" else verb
         return VERB.get(b)
 
     def act(self, st, src):
@@ -698,8 +711,7 @@ class Reader:
             if src["who"] == "you" and all(p in OFF_FIELD_PLACES for p in multi_parts(src["where"], ZONE_ZH)):
                 if b == "discard" and src["where"] == "hand":
                     return "选%s%s丢弃" % (self.qty(src, noun), "手卡" if noun == "卡" else noun)
-                diff = "卡名不同的" if src.get("different") == "yes" else ""
-                return "从%s把%s%s%s%s" % ({"banished": "除外状态"}.get(src["where"], ZONE_ZH[src["where"]]), diff,
+                return "从%s把%s%s%s" % ({"banished": "除外状态"}.get(src["where"], ZONE_ZH[src["where"]]),
                                           self.qty(src, noun), noun, verb)
             return "选%s%s" % (self.cards(src), verb)
         return "%s%s" % (self.cards(src), verb)
@@ -740,6 +752,9 @@ class Reader:
         if b == "change_position":
             return "%s变成%s" % (self.cards(one(st, "cards")), dict(TO_POSITIONS)[st["to"]]
                                 .replace("攻击 ↔ 守备", "相反的表示形式")), 0
+        if b == "select_each":
+            criteria = "、".join(filter_noun([entry]) for entry in st.get("requirements", [])) or "（哪些条件？）"
+            return "%s从%s中将%s各选1张（记作%s）" % (dict(PLAYERS)[st["player"]], self.cards(one(st, "source")), criteria, st["as"]), 0
         if b == "select":
             src = one(st, "source") or {}
             nxt = rest[0] if rest else None
@@ -749,10 +764,9 @@ class Reader:
                 noun = filter_noun(src.get("filter", []))
                 where = ZONE_ZH[src["where"]] if src["who"] == "you" and src["where"] in ("deck", "hand", "extra", "grave") \
                     else zone(src)
-                diff = "卡名不同的" if st.get("different") == "yes" else ""
-                q = ("等级合计是%s的" % (self.number(one(st, "sum_n")) if one(st, "sum_n") else st["count"])
+                q = (distinct_text(st) + "等级合计是%s的" % (self.number(one(st, "sum_n")) if one(st, "sum_n") else st["count"])
                      if st.get("sum") == "level_eq" else self.qty(st, noun))
-                return "从%s把%s%s%s%s" % (where, diff, q, noun, self.verb(nxt)), 1
+                return "从%s把%s%s%s" % (where, q, noun, self.verb(nxt)), 1
             noun = filter_noun(src.get("filter", []), default_noun(src) if src else "卡")
             if src.get("block") in RELATIONS:
                 where = self.cards(dict(src, filter=[]))
@@ -760,10 +774,10 @@ class Reader:
                 where = zone(src) if src else "（哪里？）"
             if st.get("sum") == "level_eq":
                 n = self.number(one(st, "sum_n")) if one(st, "sum_n") else str(st["count"])
-                return "%s从%s选等级合计是%s的%s（记作%s）" % (dict(PLAYERS)[st["player"]], where,
-                                                    n, noun, st["as"]), 0
+                return "%s从%s选%s等级合计是%s的%s（记作%s）" % (dict(PLAYERS)[st["player"]], where,
+                                                    distinct_text(st), n, noun, st["as"]), 0
             return "%s从%s选%s%s（记作%s）" % (dict(PLAYERS)[st["player"]], where,
-                                         ("卡名不同的" if st.get("different") == "yes" else "") + self.qty(st, noun),
+                                         self.qty(st, noun),
                                          noun, st["as"]), 0
         if b == "draw":
             self.last_verb = "抽卡"
@@ -787,6 +801,8 @@ class Reader:
         if b == "remove_counter":
             return "把%s%s%s取除" % ("场上" if st.get("from") == "field" else "这张卡", self.count_text(st, "个"),
                                     counter_name(st["counter"], self.counter_names)), 0
+        if b in ("create_token", "summon_pack_token") and token_source(st) != "inline":
+            return "在自己场上把%s%s特殊召唤" % (self.count_text(st, "只"), token_label(st)), 0
         if b == "create_token":
             return "在自己场上把%s「%s」（%s·%s·%d星·攻%d/守%d）特殊召唤" % (
                 self.count_text(st, "只"), st["name"], RACE_NAMES[st["race"]], ATTR_NAMES[st["attribute"]], st["level"],
@@ -897,7 +913,7 @@ class Reader:
                                                                 one(st, "value")), 0
         if b == "register_zone":
             subject = "%s的%s" % (zone(st), filter_noun(st.get("filter", []), "怪兽" if st["where"] == "mzone" else "卡"))
-            return PLAYER_SPAN[st["reset"]] + self.apply(subject, st["code"], one(st, "value"), ""), 0
+            return PLAYER_SPAN[st["reset"]] + self.apply(subject, st["code"], one(st, "value"), "", vcards=st.get("value_cards")), 0
         if b == "if":
             text = "%s的场合，%s" % (self.cond(one(st, "cond")), self.statements(st.get("then", [])) or "（做什么？）")
             if st.get("else"):
@@ -914,7 +930,7 @@ class Reader:
             if len(body) == 1 and body[0]["block"] == "register" and (one(body[0], "cards") or {}).get("block") == "each":
                 r = body[0]
                 return self.apply(group, r["code"], one(r, "value"), SPAN[r["reset"]] + "各" if r["code"] in STAT
-                                  else SPAN[r["reset"]]), 0
+                                  else SPAN[r["reset"]], r.get("against"), r.get("value_cards")), 0
             old, self.each = self.each, "那张卡"
             text = "对%s每一张，%s" % (group, self.statements(body) or "（做什么？）")
             self.each = old
@@ -1003,7 +1019,7 @@ class Reader:
             for tn in node.get("target") or []:
                 src = one(tn, "source")
                 noun = filter_noun((src or {}).get("filter", []), default_noun(src) if src else "卡")
-                parts_t.append("%s%d%s%s" % (zone(src) if src else "（哪里？）", tn["count"], measure(noun), noun))
+                parts_t.append("%s%s%s" % (zone(src) if src else "（哪里？）", self.qty(tn, noun), noun))
             stuff.append("以%s为对象" % "和".join(parts_t))
         if t == "flip":
             return "，".join(parts + stuff) + ("才能发动。" if stuff else "，" if parts else "")
@@ -1094,7 +1110,7 @@ class Reader:
         for tn in mode.get("target") or []:
             src = one(tn, "source")
             noun = filter_noun((src or {}).get("filter", []), default_noun(src) if src else "卡")
-            names.append("%s%d%s%s" % (zone(src) if src else "（哪里？）", tn["count"], measure(noun), noun))
+            names.append("%s%s%s" % (zone(src) if src else "（哪里？）", self.qty(tn, noun), noun))
         if names:
             parts.append("以%s为对象" % "和".join(names))
         body = self.statements(mode.get("operation", [])) or mode.get("text") or "（做什么？）"
@@ -1181,20 +1197,22 @@ class Reader:
         return out
 
     def continuous(self, node):
+        if node["block"] == "immunity":
+            node = immunity_effect(node)
         mode, code, value = node["mode"], node["code"], one(node, "value")
         filters = node.get("filter", [])
         against = node.get("against")
         if mode == "equipped":
             cond_node = one(node, "condition")
             pre = "%s的场合，" % self.cond(cond_node) if cond_node else ""
-            return pre + self.apply("装备怪兽", code, value, "", against) + "。"
+            return pre + self.apply("装备怪兽", code, value, "", against, node.get("value_cards")) + "。"
         if mode == "self":
             body = self.apply("这张卡", code, value, "", against, node.get("value_cards"))
         elif mode == "card_target":
-            body = self.apply("那只怪兽", code, value, "", against)
+            body = self.apply("那只怪兽", code, value, "", against, node.get("value_cards"))
         elif mode == "zone":
             default = "怪兽" if node["where"] == "mzone" else "卡"
-            body = self.apply("%s的%s" % (zone(node), filter_noun(filters, default)), code, value, "", against)
+            body = self.apply("%s的%s" % (zone(node), filter_noun(filters, default)), code, value, "", against, node.get("value_cards"))
         else:
             body = self.apply_player(WHO_ZH[node["player"]], code, filters, value)
         cond_node = one(node, "condition")
@@ -1214,9 +1232,33 @@ def walk_nodes(node):
                     yield from walk_nodes(x)
 
 
+def phase_after_summon(effects):
+    """把旧积木用回合标记连接的召唤与结束阶段读成同一个效果。"""
+    visible, prefixes = [], {}
+    for effect in effects:
+        marker = visible[-1] if visible else {}
+        ops, cond = marker.get("operation", []), one(effect, "condition")
+        if (marker.get("type") == "listener" and marker.get("event") in ("summon", "spsummon")
+                and marker.get("event_player", "any") == "any" and not any(marker.get(k) for k in ("limit", "condition", "cost", "target"))
+                and len(ops) == 1 and ops[0]["block"] == "set_flag" and ops[0]["on"] == "card"
+                and ops[0]["reset"] == "end_of_turn" and effect.get("type") in ("trigger_f", "trigger_o")
+                and effect.get("event") == "end" and cond and cond["block"] == "has_flag" and cond["on"] == "card"
+                and cond["name"] == ops[0]["name"]):
+            flag = cond["name"]
+            uses = [n for root in effects for n in walk_nodes(root) if n["block"] in ("set_flag", "has_flag", "flag_count", "reset_flag")
+                    and n.get("on") == "card" and n.get("name") == flag]
+            if len(uses) == 2:
+                prefixes[len(visible) - 1] = "这张卡%s的场合，" % ("特殊召唤" if marker["event"] == "spsummon" else "召唤")
+                visible[-1] = dict(effect, condition=[])
+                continue
+        visible.append(effect)
+    return visible, prefixes
+
+
 def part_text(effects, name="", counter_names=None):
     """一栏（怪兽效果 / 灵摆效果）的中文：每个效果一句，带①②编号；「这个卡名的……1回合只能使用1次」放在最前面。"""
     r = Reader(counter_names)
+    effects, phase_prefixes = phase_after_summon(effects)
     lines = []
     # 编号：反转效果写「反转：」，不占编号
     marks, n = [], 0
@@ -1344,7 +1386,7 @@ def part_text(effects, name="", counter_names=None):
         if e["block"] == "custom_effect":
             text = e.get("zh") or "（自定义效果）"
         else:
-            text = r.effect(e) if e["block"] == "effect" else r.continuous(e)
+            text = phase_prefixes.get(i, "") + (r.effect(e) if e["block"] == "effect" else r.continuous(e))
         if i == holder:
             text += link_text
         if marks[i] == "反转":

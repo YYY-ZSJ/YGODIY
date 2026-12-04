@@ -1,23 +1,10 @@
 """当前卡包的字段改号，卡片、效果积木与测试布场使用同一映射。"""
 import copy
-import re
 
 from . import store
 
-from .lua_numbers import _LITERAL, _NUMBER, rewrite
-
-_CALL = re.compile(r"\b(?:Is(?:Previous|Fusion|Link)?SetCard|IsSetCardExcept|AddSetcode)\s*[(,]\s*(" + _NUMBER + r")\b")
-_LIST = re.compile(r"\blisted_series\s*=\s*\{([^{}]*)\}")
-
-
-def field_number(value):
-    text = str(value).strip()
-    if re.fullmatch(_NUMBER, text):
-        number = int(text, 16 if text.lower().startswith("0x") else 10)
-        if 0 < number <= 0xffff and number & 0xfff:
-            return number
-    raise ValueError("字段编号须为 1～65535，基础编号不能为 0。可填十进制或 0x 开头的十六进制。")
-
+from effect_model.lua_numbers import setcode_positions, rewrite
+from ygopack.string_names import field_number
 
 def field_key(value):
     """将积木中手填的十进制或十六进制编号对应到卡包定义，允许输入尚未完成。"""
@@ -31,18 +18,11 @@ def base_occupied(code, used):
     return any((number & 0xfff) == (code & 0xfff) for number in used)
 
 
-def _field_positions(masked):
-    spans = {m.span(1) for m in _CALL.finditer(masked)}
-    for group in _LIST.finditer(masked):
-        spans.update(m.span() for m in _LITERAL.finditer(masked, group.start(1), group.end(1)))
-    return spans
-
-
-def _migrate(node, replace, old, old_name, name):
+def migrate_references(node, replace, old=None, old_name=None, name=None):
     review = False
     if isinstance(node, list):
         for item in node:
-            review |= _migrate(item, replace, old, old_name, name)
+            review |= migrate_references(item, replace, old, old_name, name)
     elif isinstance(node, dict):
         if "setcode" in node and field_key(node["setcode"]) == old:
             if node.get("name") == old_name or (node.get("block") in ("f_set", "f_prev_set") and not node.get("name")):
@@ -55,10 +35,10 @@ def _migrate(node, replace, old, old_name, name):
             elif attr == "setcodes" and isinstance(value, list):
                 node[attr] = [replace(v) for v in value]
             elif attr in ("script", "lua", "helpers") and isinstance(value, str):
-                node[attr], uncertain = rewrite(value, replace, _field_positions)
+                node[attr], uncertain = rewrite(value, replace, setcode_positions)
                 review |= uncertain
             elif attr != "results":
-                review |= _migrate(value, replace, old, old_name, name)
+                review |= migrate_references(value, replace, old, old_name, name)
     return review
 
 
@@ -74,7 +54,7 @@ def change(pack, old, requested, name, used):
     previous = field_number(old) if old else None
     if key in names and key != old:
         raise ValueError("本包已定义编号 %s。" % key)
-    if (previous is None or (previous & 0xfff) != (code & 0xfff)) and base_occupied(code, used):
+    if code != previous and base_occupied(code, used):
         raise ValueError("编号 %s 的基础编号已被官方或其他卡包占用。" % key)
 
     def replace(value):
@@ -97,10 +77,10 @@ def change(pack, old, requested, name, used):
     mappings[key] = name
     changes, reviews = [], []
     if previous is not None:
-        for tab in pack.get("tabs", []):
+        for tab in (*pack.get("tabs", ()), *store.pack_tokens(pack)):
             original = tab.get("diy") or {}
             updated = copy.deepcopy(original)
-            if _migrate(updated, replace, hex(previous), names[old], name):
+            if migrate_references(updated, replace, hex(previous), names[old], name):
                 reviews.append(tab.get("title", ""))
             if updated != original:
                 changes.append((tab, updated))

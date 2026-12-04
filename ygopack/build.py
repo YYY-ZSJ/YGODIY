@@ -45,6 +45,8 @@ import re
 import zipfile
 
 from . import cardinfo, cdb
+from .string_names import field_number, normalize_names
+from effect_model.counters import counter_code
 
 STRINGID_LIMIT = 0xFFFFFFFF // 16     # aux.Stringid(id, n) = id*16+n 要放得进 32 位
 
@@ -181,9 +183,15 @@ def build_manifest(manifest, base, out_dir, assets_dir=None, known_codes=None, d
     from effect_model import build as build_effect
     report = Report()
     name = manifest.get("name") or "DIY"
-    setnames = {k.lower(): v for k, v in (manifest.get("setnames") or {}).items()}
+    try:
+        setnames = normalize_names(manifest.get("setnames"), lambda value: hex(field_number(value)))
+        counter_names = normalize_names(manifest.get("counters"), counter_code)
+    except ValueError as error:
+        report.error(None, str(error))
+        return None, report
     ot = int(manifest.get("ot", 3))
     records, scripts, arts, media = [], {}, {}, []
+    token_refs, official_refs = [], []
     for i, entry in enumerate(manifest.get("cards", [])):
         label = "第%d张" % (i + 1)
         try:
@@ -214,7 +222,9 @@ def build_manifest(manifest, base, out_dir, assets_dir=None, known_codes=None, d
         if known_codes and code in known_codes:
             report.error(label, "卡号 %d 已被 %s 使用" % (code, known_codes[code]))
         try:
-            rec["setcodes"] = [_hex(s, setnames) for s in entry.get("setcodes", [])]
+            rec["setcodes"] = [field_number(_hex(s, setnames)) for s in entry.get("setcodes", [])]
+            if len(rec["setcodes"]) > 4:
+                raise ValueError("卡片数据库最多能保存 4 个字段")
         except ValueError as ex:
             report.error(label, "字段写法不对：%s" % ex)
             rec["setcodes"] = []
@@ -230,7 +240,7 @@ def build_manifest(manifest, base, out_dir, assets_dir=None, known_codes=None, d
                 report.warn(label, "Effect Model 里写的卡种是 %s，卡片数据是 %s，以卡片数据为准" % (old["kind"], model["card"]["kind"]))
             model.setdefault("schema", "ygodiy-effect/0.1")
             try:
-                result = build_blocks(model, manifest.get("counters")) if is_blocks(model) else build_effect(model)
+                result = build_blocks(model, counter_names) if is_blocks(model) else build_effect(model)
             except Exception as ex:   # 生成器不认识的写法：整张卡导不出来，但不影响别的卡
                 report.error(label, "生成脚本失败：%s" % ex)
                 continue
@@ -273,7 +283,7 @@ def build_manifest(manifest, base, out_dir, assets_dir=None, known_codes=None, d
                 image = cardinfo.card_image_bytes(data, assets_dir)
             if image:
                 arts[code] = _to_jpg(image)
-            else:
+            elif not rec["type"] & cardinfo.TYPE_TOKEN:
                 report.warn(label, "没有卡图")
             media += _media_files(entry, code, label, assets_dir, base, report)
         if not model and entry.get("strings"):
@@ -285,12 +295,29 @@ def build_manifest(manifest, base, out_dir, assets_dir=None, known_codes=None, d
             if key in ("name", "type", "level", "attribute", "race", "atk", "def", "cdb_desc") and rec[key] == pair[0]:
                 rec[key] = pair[1]
         records.append(rec)
+        token_refs.extend((label, ref) for ref in cardinfo.referenced_tokens(model))
+        official_refs.extend((label, ref) for ref in cardinfo.referenced_tokens(model, "official"))
         for token in cardinfo.token_records(model, code, ot):      # DIY 衍生物：卡号接在这张卡后面
+            if token["code"] > (0xffffffff if database_path else STRINGID_LIMIT):
+                report.error(label, "衍生物「%s」的卡号 %d 超出可用范围" % (token["name"], token["code"]))
             if known_codes and token["code"] in known_codes:
                 report.error(label, "衍生物「%s」的卡号 %d 已被 %s 使用" % (token["name"], token["code"],
                                                                      known_codes[token["code"]]))
             records.append(token)
 
+    token_codes = {r["code"] for r in records if r["type"] & cardinfo.TYPE_TOKEN}
+    for label, ref in token_refs:
+        if ref not in token_codes:
+            report.error(label, "卡号 %s 所引用的衍生物不在本次导出的卡包中。" % ref)
+    if official_refs:
+        from .mdpro3 import official_tokens
+        official = official_tokens()
+        exported = {r["code"] for r in records}
+        for label, ref in official_refs:
+            if ref in exported or (official and ref not in official):
+                report.error(label, f"卡号 {ref} 不是可引用的 MDPro3 内置衍生物，或与本包卡片重号。")
+            elif not official:
+                report.warn(label, f"本机未找到 MDPro3 衍生物库，目标客户端须有内置衍生物 {ref}。")
     _check_collisions(records, scripts, report)
     if not report.ok:
         return None, report
@@ -315,7 +342,7 @@ def build_manifest(manifest, base, out_dir, assets_dir=None, known_codes=None, d
         with zipfile.ZipFile(tmp_out, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(cdb_path, inner + ".cdb")
             names = ["!setname %s %s" % (k, v) for k, v in setnames.items()]
-            names.extend("!counter %s %s" % (code, label) for code, label in (manifest.get("counters") or {}).items())
+            names.extend("!counter %s %s" % (code, label) for code, label in counter_names.items())
             head = "#YGODIY 导出：%s" % name
             z.writestr(inner + "-strings.conf", "\n".join([head] + names) + "\n")
             if names:
@@ -326,8 +353,10 @@ def build_manifest(manifest, base, out_dir, assets_dir=None, known_codes=None, d
                 z.writestr("art/%d.jpg" % code, jpg)
             for path, inner_path in media:
                 z.write(path, inner_path)
+            owner = manifest.get("project_id") or ""
+            marker = "YGODIYProjectId = %s\n" % owner if re.fullmatch("[0-9a-f]{32}", owner) else ""
             z.writestr("corres_srv.ini", "[YGOProExpansionPack]\nFileName = %s.ypk\nPackName = %s\nPackAuthor = %s\n"
-                       % (stem, name, manifest.get("author", "")))
+                       % (stem, name, manifest.get("author", "")) + marker)
         os.replace(tmp_out, out)
     return out, report
 

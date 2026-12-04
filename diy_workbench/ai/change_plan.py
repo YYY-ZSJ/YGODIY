@@ -86,8 +86,8 @@ class ChangePlan:
         self.images.clear()
         self.sessions.clear()
 
-    def document(self, uid):
-        if uid:
+    def document(self, uid, observe=True):
+        if uid and observe:
             self.dependencies.add(uid)
         for creation in self.creations:
             cards = creation["document"]["tabs"] if creation["kind"] == "pack" else [creation["document"]]
@@ -106,12 +106,27 @@ class ChangePlan:
         self.cells[key] = cell
         return cell
 
-    def working_document(self, uid):
-        document = candidate_document(self.document(uid))
+    def working_document(self, uid, observe=True):
+        document = candidate_document(self.document(uid, observe))
         for cell in self.cells.values():
             if cell["key"][0] != "editor" and cell["key"][1] == uid:
                 self.access.put_document(document, cell["mode"], {cell["key"][-1]: cell["after"]})
         return document
+
+    def pack_for(self, uid):
+        packs = dict(self.packs)
+        extra_cards = {}
+        for creation in self.creations:
+            if creation["kind"] == "pack":
+                pack = creation["document"]
+                packs[creation["id"]] = dict(pack, tabs=[t["_card_uid"] for t in pack["tabs"]])
+            else:
+                extra_cards.setdefault(creation["pack_id"], []).append(creation["id"])
+        for key, pack in packs.items():
+            members = list(dict.fromkeys(pack["tabs"] + extra_cards.get(key, [])))
+            if uid in members:
+                return dict(pack, tabs=[self.working_document(member, observe=False) for member in members])
+        raise ValueError("目标卡片已不在当前卡包快照中。")
 
     def fields(self, mode, fields, card_uid=None):
         uid = card_uid or self.target
@@ -151,7 +166,30 @@ class ChangePlan:
         document = self.document(uid)
         original = (self.cards[uid].get("diy") or {}).get("blocks", {"schema": SCHEMA, "effects": []})
         kept = custom_nodes(original) + custom_nodes((self.working_document(uid).get("diy") or {}).get("blocks", {})) + list(custom)
-        canonical = validate_tree(model, original, kept)
+        from blocks.compile import walk
+        from effect_model.counters import clean_names
+        from ..pack_cards import index
+        from ygopack.cardinfo import referenced_tokens
+        uses_resource = any("counter" in node or node["block"] in ("create_token", "summon_pack_token")
+                            for node in walk(model.get("effects", []))) if isinstance(model, dict) else False
+        pack = self.pack_for(uid) if uses_resource else {}
+        names = clean_names((pack.get("diy") or {}).get("counters"))
+        canonical = validate_tree(model, original, kept, counter_names=names)
+        refs = referenced_tokens(canonical)
+        official_refs = referenced_tokens(canonical, "official")
+        if official_refs:
+            from ygopack.mdpro3 import official_tokens
+            missing = official_refs - official_tokens().keys()
+            if missing:
+                raise ValueError("请从 get_pack_resources 的内置衍生物中选择有效卡号：%s" % sorted(missing))
+        if refs:
+            # 同一候选也可能刚刚内联创建了一个衍生物。
+            members = [dict(t, diy=dict(t.get("diy") or {}, blocks=canonical)) if t.get("_card_uid") == uid else t
+                       for t in pack["tabs"]]
+            entries = index(dict(pack, tabs=members))
+            for code in refs:
+                if not entries.get(code, {}).get("is_token"):
+                    raise ValueError("卡号 %s 不是本包可用的衍生物，请用 get_pack_resources 查找。" % code)
         if document is not self.cards[uid]:
             document.setdefault("diy", {})["blocks"] = canonical
         else:
@@ -232,8 +270,10 @@ class ChangePlan:
             document.setdefault("diy", {})["tests"] = copy.deepcopy(tests)
         else:
             self._cell(("diy", uid, "tests"), "diy", original, copy.deepcopy(tests))
+        from ..pack_cards import with_inputs
+        checked = with_inputs(self.working_document(uid), lambda: self.pack_for(uid), tests["scenarios"])
         return {"card_uid": uid, "scenarios": len(tests["scenarios"]), "affected_modes": ["DIY 工作台"],
-                "verification": coverage(self.working_document(uid), tests), "note": "情景和结果随卡片保存，旧结果在效果修改后过期。"}
+                "verification": coverage(checked, tests), "note": "情景和结果随卡片保存，旧结果在效果修改后过期。"}
 
     def new_pack(self, title, source_id=None):
         if source_id is not None and source_id not in self.packs:

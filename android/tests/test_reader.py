@@ -8,7 +8,7 @@ ANDROID = Path(__file__).resolve().parents[1]
 ROOT = ANDROID.parent
 sys.path[:0] = [str(ANDROID / "build/assets"), str(ROOT)]
 from blocks import read
-from blocks.catalog import BLOCKS
+from blocks.catalog import BLOCKS, new
 from reader import render_text
 
 
@@ -26,6 +26,15 @@ class MobileReaderTests(unittest.TestCase):
             for part in chapter["body"]:
                 if "image" in part:
                     self.assertTrue((ANDROID / "build/assets" / part["image"]).is_file())
+
+    def test_selection_and_immunity(self):
+        effects = [new("immunity", kind="monster+spell", against="opp"),
+                   new("effect", type="ignition", operation=[new("to_hand", cards=[
+                       new("pick", where="grave", count=2, different="attribute")])])]
+        result = json.loads(render_text(json.dumps([effects, "测试", {}])))
+        self.assertEqual(result[0], read.part_text(effects, "测试"))
+        self.assertIn("属性不同", result[0])
+        self.assertIn("不受对方", result[0])
 
     def test_desktop_examples(self):
         checked = 0

@@ -14,7 +14,7 @@ DIY 工作台的「效果」页用的就是这里（存档只存 v0.3 积木树�
 | `read.py` | 积木树 → 中文：每块有自己的读法；认得出的常见拼法换成官方说法；灵摆效果分开 |
 | `convert.py` | 旧存档（v0.2）→ 积木树：换不了的部分变成「自定义 Lua」积木并列出说明，原存档留在 `legacy_v02` |
 | `check_proto.py` | 四十二张样例卡的文字、沙盒情景、改坏一处的对照（写出 `samples/`）；另有 41 张卡把每个时机、每种次数和新积木都拼进去，要能读成中文、被引擎加载 |
-| `coverage.py` | 积木能复现多少官方卡：逐个扫 MDPro3 的官方卡脚本，等价写法算已覆盖，拼不出的按类别统计，写 `覆盖统计.md`；`抽查记录.md` 是人工抽查 30 张的结果 |
+| `coverage.py` | 扫描 MDPro3 主包和扩展中每份脚本的引擎接口，输出中文效果积木的词汇缺口。整卡人工抽查记录在 `抽查记录.md` |
 | `check_convert.py` | effect_model 的 46 张 v0.2 样例卡逐张转换、生成、引擎加载，汇总没能完全转换的地方 |
 
 界面在 `diy_workbench/block_editor.py`（工作台里嵌入使用；`block_proto.py` 可以单独打开）。
@@ -23,12 +23,23 @@ DIY 工作台的「效果」页用的就是这里（存档只存 v0.3 积木树�
 python -m blocks.check_proto                 # 样例卡的检查
 python -m blocks.check_convert               # 旧存档转换
 python -m unittest blocks.test_card_queries  # 实卡机制的正反例，需要本机 MDPro3
+python -m unittest blocks.test_selection_immunity  # 跨区域选卡、分类抗性及实卡筛选
 python -m unittest blocks.script.test_roundtrip blocks.script.test_duels
 python -m blocks.script.audit "D:/Game/MDPro3" --bytecode  # 核对每份实卡脚本，测试环境需 lupa.lua54
 python -m blocks.script.engine_audit "D:/Game/MDPro3"      # 在本机内核分别加载两版并比较诊断
-python -m blocks.coverage                    # 官方卡覆盖统计（写 blocks/覆盖统计.md）
+python -m blocks.coverage                    # 主包与扩展接口覆盖（写 blocks/覆盖统计.md）
 python -m unittest diy_workbench.test_block_guide  # 图鉴完整性、槽位、配图和练习答案
 ```
+
+## 多张选卡与分类抗性
+
+在「选几张」「让玩家选卡」或「取对象」的「所选卡之间」设置卡名、属性、种族、等级、阶级或连接值各不相同。支付代价可以把「选几张」放进丢弃、除外等动作。「按条件各选一张」适合光属性和龙族各一只等要求。每个名额都要能分到不同的实体卡。
+
+在「效果」中双击「分类抗性」，勾选怪兽、魔法或陷阱，并选择来源与是否仅限发动的效果。「积木入门」内可以练习属性各异的检索、卡名不同的取对象和对方魔法抗性。
+
+2026 年 11 月 28 日的本机主包有 13,572 份卡片脚本，扩展另有 1 份。按完整接口名核对，改动前 9,900 份的词汇齐备，本次有 10,317 份。整卡脚本导入后有 13,545 份的 Lua 5.4 可执行字节码一致。用本机内核分别加载两版时，13,537 份均正常，7 份两版出现相同诊断，1 份缺少卡片资料。工作台现有限制涉及另外 28 份脚本。
+
+选卡和抗性分别对照了上游的[大轮之魔导书](https://github.com/Fluorohydride/ygopro-scripts/blob/master/c11911336.lua)、[青眼暴君龙](https://github.com/Fluorohydride/ygopro-scripts/blob/master/c11443677.lua)和[始祖龙 古龙](https://github.com/Fluorohydride/ygopro-scripts/blob/master/c10817524.lua)。
 
 ## 用积木复现实卡 Lua
 
@@ -67,7 +78,7 @@ python -m unittest diy_workbench.test_block_guide  # 图鉴完整性、槽位、
 
 「让玩家选卡」可直接从召唤使用的素材、互相连接的怪兽等卡片中选取。要在发动时取对象，可以在「取对象 → 全部」的卡片条件里放「与这张卡的关系」。原有「洗切」积木支持卡组、手卡与额外卡组，旧存档默认洗切卡组。
 
-## 积木目录（334 种）
+## 积木目录（341 种）
 
 - 效果（帽子块）：会发动的效果（发动条件 / 代价 / 对象 / 处理 四个槽；类型有魔陷发动、起动、诱发、诱发即时、反转、
   「每次……（不入连锁）」）、永续效果（这张卡自己 / 一片区域 / 玩家 / 装备怪兽）、场上只能存在1张、

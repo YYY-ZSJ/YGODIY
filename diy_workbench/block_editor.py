@@ -287,6 +287,7 @@ class BlockTree(QTreeWidget):
         return self.currentItem()
 
     def make_block(self, node):
+        node = catalog.canonical_token(node)
         b = catalog.BLOCKS[node["block"]]
         it = QTreeWidgetItem()
         it.setData(0, ROLE, "block")
@@ -561,6 +562,7 @@ class FieldPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.counters = None
+        self.tokens = None
         self.setcode_actions = None
         self.form = QFormLayout(self)
         # 窄的时候长标签放到选项上面一行，不和下拉框挤在一起
@@ -585,8 +587,13 @@ class FieldPanel(QWidget):
             hint.setWordWrap(True)
             hint.setStyleSheet("color:#666666;")
             self.form.addRow(hint)
+        managed_token = b.key == "create_token" and self.tokens is not None
+        if managed_token:
+            self.form.addRow(self.tokens.picker(tree, node))
         code_edit = None
         for name, label, ftype, opt in b.fields:
+            if managed_token and name not in ("count", "position"):
+                continue
             lab = QLabel(label)
             if len(label) > 8:                           # 长标签折行，不把选项挤没；短的不拆（「效果代码」）
                 lab.setWordWrap(True)

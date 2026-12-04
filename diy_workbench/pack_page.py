@@ -209,6 +209,9 @@ class PackPage(QWidget):
         self.counter_list = CounterList()
         self.name_tabs.addTab(frame, "自己的字段")
         self.name_tabs.addTab(self.counter_list, "指示物")
+        from .token_widgets import TokenPicker
+        self.token_list = TokenPicker()
+        self.name_tabs.addTab(self.token_list, "衍生物")
         row.addWidget(self.name_tabs, 2)
         root.addLayout(row)
 
