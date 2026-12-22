@@ -1,173 +1,112 @@
-# YGODIY
+<p align="center">
+  <img src="docs/images/banner.webp" width="100%" alt="YGODIY · 游戏王 DIY 制卡器">
+</p>
 
-YGODIY 4.5 是一款游戏王 DIY 桌面工具。你可以制作卡面、用积木拼效果、生成 Lua 脚本，随后在 MDPro3 中试牌。第一次接触游戏王或编程，可以从「积木入门」开始。
+<p align="center">
+  <strong>游戏王 DIY 制卡器</strong><br>
+  设计卡面，用中文积木生成 Lua，再把自己的卡带进 MDPro3 试牌。
+</p>
 
-> 本项目是玩家自制的非官方工具，与 Konami 及游戏王官方没有任何关系。
+<p align="center">
+  <a href="#下载与安装"><strong>下载 4.5</strong></a> ·
+  <a href="https://github.com/YYY-ZSJ/YGODIY/releases/tag/android-v1.0.0">安卓版</a> ·
+  <a href="docs/快速上手.md">图文教程</a> ·
+  <a href="docs/更新记录.md">更新记录</a>
+</p>
 
-## Windows 64 位下载
+<p align="center">
+  <img src="docs/images/ocg.webp" width="29%" alt="巡星龙的 OCG 效果怪兽卡面"> &nbsp;
+  <img src="docs/images/rush.webp" width="29%" alt="巡星龙的超速决斗卡面"> &nbsp;
+  <img src="docs/images/manga.webp" width="29%" alt="巡星龙的黑白漫画卡面">
+</p>
 
-[YGODIY 4.5 正式版](https://github.com/YYY-ZSJ/YGODIY/releases/tag/v4.5) 提供三种安装方式，任选一种即可。完整离线版含 14,401 张卡图。
+<p align="center">
+  巡星龙 · OCG/TCG、超速决斗、漫画卡<br>
+  <a href="https://github.com/YYY-ZSJ/YGODIY/raw/refs/heads/main/docs/examples/star-dragon.ydiy"><strong>下载可编辑的「巡星龙」工程</strong></a>
+</p>
 
-| 安装方式 | 下载与使用 |
+## 下载与安装
+
+第一次使用，推荐下载 [**Windows 64 位安装向导**](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY-4.5-Windows-x64-Setup.exe)。安装时自动下载高清图库，完整安装后可离线使用 14,401 张卡图。
+
+| 版本 | 下载与使用 |
 | --- | --- |
-| 完整离线安装 | 下载 [分卷一](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY_4.5-Full.7z.001) 和 [分卷二](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY_4.5-Full.7z.002)，保留原文件名，放在同一文件夹。用 7-Zip 打开 `.001`，解压并运行 `YGODIY_4.5.exe`。[校验文件](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY_4.5-Full.sha256) |
-| 安装向导 | 运行 [安装向导](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY-4.5-Windows-x64-Setup.exe)，安装时联网下载图库。也可提前将 [高清原图库 ZIP](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY-4.5-HD-Art.zip) 原样放在向导旁边，离线安装。 |
-| 便携版 | 完整解压 [主程序 ZIP](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY-4.5-Windows-x64.zip)，再把 [高清原图库 ZIP](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY-4.5-HD-Art.zip) 解压到 `YGODIY.exe` 所在目录，卡图应位于 `离线卡库/卡图/`。 |
+| 离线版 | 下载 [分卷一](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY_4.5-Full.7z.001) 和 [分卷二](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY_4.5-Full.7z.002)，放在同一文件夹。用 7-Zip 解压 `.001`，运行 `YGODIY_4.5.exe` |
+| 便携版 | 解压 [主程序](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY-4.5-Windows-x64.zip)，再把 [图库](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY-4.5-HD-Art.zip) 解压到 `YGODIY.exe` 所在目录 |
+| Android | [下载横屏版 APK](https://github.com/YYY-ZSJ/YGODIY/releases/download/android-v1.0.0/YGODIY-Android-1.0.0.apk) · Android 10 及以上，可离线制卡、拼中文积木、交换工程 |
 
-[下载示例与复验材料](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY-4.5-Examples.zip) · 3 个 `.ydiy` 工程，包含 37 张卡、129 个情景。解压后请先读 `试用与复验.md`。
+[全部文件与校验值](https://github.com/YYY-ZSJ/YGODIY/releases/tag/v4.5) · [安装与旧版迁移](docs/快速上手.md#安装与迁移) · [示例包](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY-4.5-Examples.zip)（37 张卡、129 个情景，附复验工具）
 
-从 4.0.0、4.1.0、4.2、4.3 或 4.4 迁移卡包时，先关闭旧版并保留副本。首次启动新版前，将旧目录的 `制卡器标签页.json` 和 `制卡器标签页资源` 一起复制到新版 `YGODIY.exe` 旁。如果新目录已有草稿，请用工作台导出和导入 `.ydiy`。升级到 4.5 后需要重跑标为「过期」的情景，重新导出积木生成的卡包。手写脚本仍优先使用你保存的内容。
+<details>
+<summary><strong>在手机上制卡 · 安卓横屏版预览</strong></summary>
 
-## 4.5 更新 · 伊格尼斯
+![安卓横屏版的卡包列表、卡面预览和编辑栏](android/screenshots/editor.png)
 
-- **先分析，再决定是否动手。** 打开「仅分析」可以查卡、读实际使用的 Lua、看已确认的规则和已有候选。修改、运行对局、删除、导出、安装及历史批次操作由程序禁用。确认附带的卡名后再发送，切换标签不会转移原任务。
-- **连续改同一份候选。** 先让助手做一版，保留待审状态，在同一对话附带原卡继续提要求。可以比较相邻版本，核对新卡的脚本、设计稿、积木和测试。玩家在「记忆」中确认的每卡规则会随卡保留。
-- **按编号制作效果。** 从卡文分解时机、条件、代价、对象、处理及验收要求。可按术语查积木、调取实测样例、修改树中一个位置，或嵌入局部 Lua 条件及筛选。沙盒可为常见效果建议正反例。
-- **分开看情景断言与效果验收。** 对照本卡、本次脚本、本编号的实际结算。无法确认的部分显示缺项。待审模式可对能定位的错误试修一轮，保留原断言和失败记录。
-- **长任务可暂停。** 关闭后能恢复的步骤会在原会话显示「继续」。可按实际模型与工作阶段查用量。小窗口模型按需读取参考资料，换协议保留最近对话。[操作示例、限制与复验](diy_workbench/ai/README.md)
+安卓端支持 240 种中文积木，可用 `.ydiy` 和桌面版交换工程。生成 Lua、使用伊格尼斯或在 MDPro3 中测试和安装卡包时，请切换到 Windows 桌面版。[安卓操作与界面](android/README.md)
 
-## 4.4 更新
+</details>
 
-- 送墓等事件会辨认本卡。可选诱发、诱发即时和魔陷响应可选「自动」「时」「场合」，中文与 Lua 一起变化。攻击宣言可加「攻击者是这张卡」。
-- 无效发动、无效效果、改变连锁对象或处理、无效攻击和无效召唤会检查对应时机。需要持续无效场上卡片时，把「对象 T」接到「使指定卡片的效果无效」。
-- 单卡和区域登记可以选择表里侧范围。新增「升阶超量召唤」，支持指定升阶数、筛选新怪兽、选择是否转移原素材。条件和筛选槽都能嵌入只读 Lua 判断。[积木示例与适用限制](blocks/README.md#44-响应与升阶)
-- 沙盒能手动盖放和按位置选择同卡号的实体。普通积木与手写效果混排时，按卡面编号选择效果。[沙盒情景写法](sandbox/README.md#选择同名卡和效果)
+## 试做一张巡星龙
 
-## 4.3 更新
+在桌面版选择 **DIY 工作台 → 卡包 → 导入卡片或卡包…**，打开 [star-dragon.ydiy](https://github.com/YYY-ZSJ/YGODIY/raw/refs/heads/main/docs/examples/star-dragon.ydiy)。在「星轨」卡包里选中「巡星龙」，跟着下面的步骤试一遍。
 
-- 沙盒按卡片、脚本、连接箭头、灵摆刻度和引用的衍生物检查结果有效性。切换标签或改写脚本后会清除不匹配的结果。
-- 攻守接受数字或一个问号。全角问号会转换成半角，编辑时可以暂时清空。
-- 旧版效果默认转为整卡脚本积木，保留旧版原稿。效果页可以复核和切换到简化积木，写出卡包前会提醒检查差异。
-- 完整离线版按有效卡号逐张核对文字、图片和卡包索引。[构建与校验](docs/构建说明.md)
-- 新增卡片关联、效果查询、素材检查、次数与代价、连锁、自定义事件、战斗、原因和区域判定等积木。对照[进阶机制说明](blocks/README.md#43-进阶机制)可查看几种组合。
+### 设计卡面
 
-## 4.2 更新
+切到 **OCG/TCG**，在右侧换图、改名或调整属性，左侧会同步预览。还可以制作灵摆卡、连接卡、旧版卡、场地中心卡和卡背，调整超框、罕贵度与水印。导出图片时可选 3 mm 印刷出血和裁切标记。
 
-- 做效果时，可以要求选出的卡卡名各不相同或属性各不相同，也可以分别设置对怪兽、魔法、陷阱效果的抗性。
-- 在卡包的「衍生物」页或「特殊召唤衍生物」积木里可以创建、查找和修改衍生物。多张卡能引用同一只衍生物，导出时会把它一起带进卡包。
-- 导入卡包时会检查卡号、衍生物、字段和指示物编号。安装前会再次对照目标目录里的扩展包，并提示冲突来源。
-- 怪兽的攻守支持输入 `?` 或 `？`。在超速决斗模式下可以点选连接箭头，卡面的连接值会随之更新。
+![桌面制卡界面，左侧管理卡包和卡片，中间预览巡星龙，右侧编辑卡图、属性和效果文字](docs/images/editor.webp)
 
-## 安卓横屏版
+### 用积木写效果
 
-[下载安装包](https://github.com/YYY-ZSJ/YGODIY/releases/tag/android-v1.0.0) · [安卓源码和构建说明](android/)
+> ①：这张卡攻击宣言时发动。自己从卡组抽1张。
 
-Android 10 及以上可离线制作卡面、管理卡包、用 240 种积木编写中文效果。界面沿用 4.0.0 的双列表、模式下拉框和工作台三栏。
+在 **DIY 工作台 → 效果** 打开「专注模式」。选「攻击宣言」作时机，在发动条件里加上 **攻击者是这张卡**，再把「抽卡」放入处理槽。选中「自己抽 1 张卡」就能在右栏改张数。
 
-## 能做什么
+![积木编辑器，左栏选抽卡，中栏检查攻击者是这张卡，右栏设置抽卡玩家和张数](docs/images/blocks.png)
 
-**制作卡面**
+<details>
+<summary><strong>查看这段积木生成的 Lua 和接口手册</strong></summary>
 
-| 模式 | 用途 |
+「脚本」页会显示生成结果。下面第 16 行用 `Duel.GetAttacker()==e:GetHandler()` 判断攻击者是不是巡星龙。在右侧手册搜索 `Attack` 可以查到对应接口。
+
+![巡星龙的 Lua 脚本与 Duel.GetAttacker 接口说明](docs/images/lua.png)
+
+保存手写脚本后，测试和导出会优先使用它。要重新跟随积木，请先备份手写内容，再点「改回积木生成」。[进阶积木与脚本说明](blocks/README.md)
+
+</details>
+
+### 让伊格尼斯帮你检查
+
+打开顶栏的 **伊格尼斯**，核对附带的卡名。勾选「仅分析」可以先查卡文和脚本。取消勾选后，才能让助手修改积木或运行情景。你可以比较候选版本，再决定是否应用。
+
+<p align="center">
+  <img src="docs/images/analysis.png" width="365" alt="伊格尼斯仅分析模式，示例提问要求找出攻击条件并设计对照情景">
+  <img src="docs/images/report.png" width="365" alt="另行运行的沙盒实测结果，巡星龙攻击和其他怪兽攻击两项均通过">
+</p>
+
+**换一只怪兽攻击，还会抽卡吗？** 上图是提问示例和单独运行的沙盒实测结果。巡星龙攻击时抽 1 张，换成另一只怪兽攻击时抽 0 张。工程自带这两个情景，改完效果可以再试一次。
+
+对局测试需要 Windows 版 MDPro3。伊格尼斯需自行配置支持工具调用的模型，云端服务会收到相关卡片资料和对话，可能产生费用。[伊格尼斯使用说明](diy_workbench/ai/README.md) · [如何看测试结果](sandbox/README.md#45-的两类结论)
+
+### 分享或试牌
+
+在 **卡包** 页检查编号、字段和指示物，再选「导出并装进 MDPro3」。想把文件发给朋友，可以按用途选择格式。
+
+| 想做什么 | 导出格式 |
 | --- | --- |
-| OCG/TCG | 标准卡面，支持灵摆、连接、超框卡图、罕贵度、防伪和版权样式 |
-| 超速决斗（Rush Duel） | RD 卡面，支持日文注音 |
-| 场地中心卡、卡背 | 场地中心卡和卡背 |
-| 旧版卡、漫画卡 | 老式卡框和漫画风格卡面 |
+| 让对方继续改卡面、积木和测试 | `.ydiy` 可编辑工程 |
+| 把卡图、脚本和数据库一起装进游戏 | `.ypk` 游戏扩展包 |
+| 只交换卡片资料和文字 | `.cdb` 数据库 |
 
-**DIY 工作台**
+## 学习与开发
 
-- **积木写效果**　把条件、代价、对象和处理拼起来，工作台会生成中文效果文字和 Lua 脚本。也可以从 MDPro3 或本地 `.lua` 读取整卡脚本，在积木里修改。
-- **测试沙盒：** 用 ygopro-core 对局引擎实际加载并运行这张卡，按设定的情景检查效果。
-- **脚本页：** 也可以直接写 Lua，有行号、高亮、补全、参数提示和接口手册。
-- **卡包管理**　卡片和卡包支持拖动排序。可以按名称查找字段、指示物，也可以新建或修改自定义编号。
-- **导入导出**　`.ydiy` 用来交换可继续编辑的制卡工程，`.ypk` 用来分发带脚本和图片的游戏扩展，独立 `.cdb` 用来交换卡片资料和文本。
-- **MDPro3：** 一键把卡包装进 MDPro3，也支持立绘、超框卡图、动态卡图和同名卡。「已安装」页可以管理卡包，卸载的卡包进回收站，能恢复。
+第一次写效果，可以从顶部的 **积木入门 → 练习桌** 开始。离线手册包含 14 节入门课程、21 节决斗规则、7 道独立练习，以及 12 类、375 种积木的逐块用法。
 
-**伊格尼斯（AI 助手）**
+- **玩家**　[第一道抽卡练习](docs/快速上手.md#第一次拼积木) · [卡包与导出](docs/快速上手.md#导出与分享) · [反馈问题](https://github.com/YYY-ZSJ/YGODIY/issues)
+- **开发者**　[从源码运行与构建（含 macOS）](docs/构建说明.md) · [源码结构](docs/源码说明.md) · [积木](blocks/README.md) · [沙盒](sandbox/README.md) · [卡包](ygopack/README.md)
 
-在任意模式都能打开。它可以设计效果文字、拼积木、写 Lua、跑测试。默认先展示候选，由你决定是否应用。删除、导出和安装需要单独确认。
+---
 
-## 从源码运行和构建
+由 [YYY-ZSJ](https://github.com/YYY-ZSJ) 开发，GPT、Claude、DeepSeek 参与协作。代码采用 [MIT 许可](LICENSE)，素材与依赖见[第三方资料](THIRD_PARTY.md)。
 
-在 **64 位 Windows 和 Python 3.12** 下，可以从仓库准备运行环境并构建独立程序。首次准备会下载约 1.56 GiB 的运行资源，包含卡框、字体、默认配置和本地翻译模型。
-
-构建环境请放在纯英文路径，例如 `D:/YGODIY`。在该位置打开 PowerShell，运行下面的命令。
-
-```powershell
-git clone https://github.com/YYY-ZSJ/YGODIY.git
-cd YGODIY
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts/prepare_resources.py
-.\.venv\Scripts\python.exe main.py
-```
-
-构建独立程序时运行下面的命令，结果位于 `dist/YGODIY/YGODIY.exe`，分享时需要保留整个 `dist/YGODIY` 文件夹。
-
-```powershell
-.\.venv\Scripts\python.exe scripts/build.py
-```
-
-资源包支持离线导入，也可以从已有程序目录导入。离线卡库和 MDPro3 的准备方式、构建排错及资源授权说明见 [构建说明](docs/构建说明.md)。模块结构见 [源码说明](docs/源码说明.md)。
-
-## 快速上手
-
-### 第一次用积木
-
-1. 打开顶部模式下拉框，在「DIY 工作台」下方选择 **积木入门**。
-2. 在「决斗规则」看卡面、场地和回合图解，再到「入门练习」找「第一张卡 · 让自己抽一张」。课程里的配图可以打开原图。
-3. 打开「练习桌」，选抽卡题。在中栏放入「会发动的效果」，点它的「处理」槽，再双击左栏的「抽卡」。点「核对练习」会提示下一步。「看搭法」可以对照参考树。
-4. 遇到陌生积木，在「积木图鉴」按中文名称或引擎接口搜索。在工作台选中一块按 **F1** 也能直达它的说明。做好的正式卡片在工作台保存。
-
-离线手册包含 14 节入门课程、21 节决斗规则、7 道独立练习，以及 12 类、375 种积木的逐块用法。[查看工作台抽卡示例图](diy_workbench/handbook/图/编辑器.png)
-
-### 做一张卡面
-
-1. 在窗口顶部的下拉框选择模式，比如 `OCG/TCG`。
-2. 在右侧填写卡名、类型、属性、攻守和效果文字，导入卡图。
-3. 左侧的「卡包」「卡片」列表用来管理多张卡。
-4. 需要印刷时，在图片导出对话框勾选「印刷出血」，程序会按成品卡高 86 mm 换算，在四边各延伸 3 mm 并附裁切标记。
-
-### 写效果并装进 MDPro3
-
-1. 模式切换到 **DIY 工作台**，选中一张卡。
-2. 在「效果」页拼积木，程序会生成效果文字。积木表达不了的效果，可以到「脚本」页手写 Lua，或者点「让伊格尼斯写」。
-3. 点「在测试沙盒里检查这张卡」，确认效果能运行。
-4. 到「卡包」页检查卡号、字段和指示物，再点「导出并装进 MDPro3」。要保存文件，点「另存 .ypk / .cdb…」。已有数据库可以从同一页的「导入卡片或卡包…」打开。
-5. 想卸载或恢复卡包，到「已安装」页操作。
-
-### 复制或导出卡片文字
-
-- **OCG/TCG、超速决斗模式：** 点顶栏的「复制文字」复制当前卡；点旁边的小箭头可以导出 txt。
-- **DIY 工作台：** 在「卡包」页点「导出文字」，可以导出这张卡或整个卡包。
-
-导出格式：
-
-```text
-卡名
-[怪兽|效果|调整] 电子界/风
-[★3] 600/1000
-
-效果文字
-```
-
-### 使用伊格尼斯
-
-1. 点顶栏的「伊格尼斯」打开面板。
-2. 在服务设置里选择服务商，填入你自己的 API Key。
-3. 看一下输入框上方附带的卡。可以先勾选「仅分析」，输入「拆解这张卡的发动条件和处理，列出需要测试的边界」。
-4. 取消「仅分析」后输入「把第二个效果改成只在本卡攻击宣言时发动，保留其他效果，用别的怪兽攻击作对照」。
-5. 查看候选和实际验收结果，可以继续要求局部修改，再比较并应用。保留旧卡副本，特别是已有手写 Lua 的卡。
-
-内置的服务商有 DeepSeek、Grok、Kimi、通义千问、硅基流动、智谱 GLM、OpenAI、Claude 和本地 Ollama，也可以填自定义服务。使用云端服务的费用由服务商收取。开始对话后，你的卡片内容和对话会发送给所选的服务商。API Key 用 Windows 的数据保护接口加密后保存在本机。
-
-## 目前的限制
-
-- 中文效果积木适合从零设计。需要逐函数复现实卡时，可用整卡脚本积木。支持范围和逐卡核对结果见 [积木说明](blocks/README.md#本机语料核对)。
-- 通过测试沙盒不代表效果完全正确，重要的卡请在实际对局里再试一次。
-- 伊格尼斯写的内容要自己核对，尤其是效果文字和裁定细节。
-- Windows 提供独立程序构建流程。macOS 可从源码运行编辑器，MDPro3 实盘沙盒依赖 Windows 版引擎。
-
-## 作者与协作
-
-- 项目作者：[YYY-ZSJ](https://github.com/YYY-ZSJ)。
-- AI 协作：GPT、Claude、DeepSeek。
-
-## 第三方资料
-
-本项目使用的第三方资料见 [THIRD_PARTY.md](THIRD_PARTY.md)。
-
-## 许可证
-
-本项目使用 [MIT 协议](LICENSE)。
+YGODIY 是玩家自制的非官方工具，与 KONAMI 及游戏王官方无关。
