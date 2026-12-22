@@ -6,13 +6,14 @@
 除此之外，OCG 编辑器只在两件事上被动到，而且都是用户点了按钮：「写回卡面」（效果文字）和「按顺序重新分配」（卡密）。
 """
 
-from collections import Counter
 import os
 import threading
 import traceback
 import uuid
+from collections import Counter
+from copy import deepcopy
 
-from PyQt5.QtCore import QTimer, Qt, QUrl
+from PyQt5.QtCore import QTimer, QUrl
 from PyQt5.QtGui import QDesktopServices, QResizeEvent
 from PyQt5.QtWidgets import QDialog, QFileDialog, QMessageBox, QScrollArea, QTabWidget, QVBoxLayout, QWidget
 
@@ -20,6 +21,8 @@ from . import dialogs, store
 from .code_page import CodePage
 from .effect_page import EffectPage
 from .installed_page import InstalledPage
+from .pack_cards import check_inputs
+from .pack_files import PackFiles
 from .pack_page import PackPage
 
 MODE_LABEL = "DIY 工作台"
@@ -35,36 +38,6 @@ def _log(message):
         pass
 
 
-def _verify_lines(vlines):
-    """把测试沙盒的验证输出换成卡包页上的说法：字段名的几种读法合成一行，加载结果逐张列出。"""
-    out, setname_bad, setname_seen = [], [], False
-    for line in vlines:
-        if line.startswith("      "):              # 上一行的细节（脚本报错、情景失败原因）
-            out.append(("×", "    " + line.strip().lstrip("×").strip()))
-            continue
-        head, _, rest = line.partition("  ")
-        rest = rest.strip()
-        if head.startswith("字段"):
-            setname_seen = True
-            if head == "字段失败":
-                setname_bad.append(rest)
-        elif head == "加载通过":
-            out.append(("√", "%s：脚本能被引擎加载，效果注册正常" % rest))
-        elif head == "加载失败":
-            out.append(("×", "%s：脚本加载出错" % rest))
-        elif head == "情景通过":
-            out.append(("√", "情景：%s" % rest))
-        elif head == "情景失败":
-            out.append(("×", "情景：%s" % rest))
-        else:                                       # 「—     某卡（没有脚本）」
-            name = line.lstrip("— ").strip().replace("（没有脚本）", "")
-            out.append(("·", "%s：没有脚本（没有效果的卡不需要）" % name))
-    head = [("×", "字段名：%s" % bad) for bad in setname_bad]
-    if setname_seen and not setname_bad:
-        head = [("√", "字段名在 MDPro3 里能显示（现在的版本和修好以后的版本都检查过）")]
-    return head + out
-
-
 class Workbench:
     def __init__(self, app):
         self.app = app
@@ -72,8 +45,7 @@ class Workbench:
         self._busy = False
         self._core = None
         self._core_lock = threading.Lock()
-        self._last_check = {}            # 卡片 uid → 沙盒检查结果文字
-        self._script_findings = []       # 脚本页的静态检查结果，和沙盒结果一起显示
+        self._last_check = {}            # 卡片 uid → (检查版本，沙盒结果)
         self.focus = False               # 专注模式：隐藏卡图，地方都给积木
         self._number_indexes = {}
         self._known = {}                 # 卡包装进去的文件名 → MDPro3 里已有的卡号 {卡号: 谁占用}
@@ -99,7 +71,6 @@ class Workbench:
         self.tabs.addTab(self.card_page, "卡面")
         self.tabs.addTab(self.pack_page, "卡包")
         self.code_page = CodePage()
-        self._installed_revision = 0
         self.installed_page = InstalledPage()
         self.tabs.addTab(self.code_page, "脚本")
         self.tabs.addTab(self.installed_page, "已安装")
@@ -116,7 +87,8 @@ class Workbench:
         self.tokens = TokenManager(self)
         ep.changed.connect(self._effect_changed)
         ep.editor.guide_requested.connect(self.app.open_block_guide)
-        from . import script_import
+        from . import legacy_review, script_import
+        ep.legacy_review.clicked.connect(lambda: legacy_review.review(self))
         ep.editor.script_requested.connect(lambda action: script_import.change(self, action))
         ep.setcodes_requested.connect(self._edit_setcodes)
         ep.write_back.connect(self._write_back)
@@ -130,8 +102,8 @@ class Workbench:
         pp.settings_changed.connect(self._settings_changed)
         pp.assign_codes.connect(self._assign_codes)
         pp.export_requested.connect(self._export)
-        pp.transfer_requested.connect(self._transfer)
-        cp, ip = self.code_page, self.installed_page
+        self.files = PackFiles(self)
+        cp = self.code_page
         cp.save_requested.connect(self._save_script)
         cp.reset_requested.connect(self._reset_script)
         cp.check_requested.connect(self._check_script)
@@ -139,12 +111,6 @@ class Workbench:
         cp.reload_requested.connect(self._reload_script)
         cp.export_image_requested.connect(self._export_code_image)
         cp.generate_requested.connect(self._generate_script)
-        ip.refresh_requested.connect(self._refresh_installed)
-        ip.open_requested.connect(self._open_expansions)
-        ip.import_requested.connect(self._import_path)
-        ip.uninstall_requested.connect(self._uninstall)
-        ip.restore_requested.connect(self._restore_pack)
-        ip.purge_requested.connect(self._purge_pack)
         pp.change_target.connect(self._change_target)
         pp.find_setcode.connect(self._find_setcode)
         pp.recheck.connect(self._recheck)
@@ -294,7 +260,7 @@ class Workbench:
             elif self.tabs.currentWidget() is self.code_page:
                 self._refresh_code(tab, pack)
             elif self.tabs.currentWidget() is self.installed_page:
-                self._refresh_installed()
+                self.files.refresh_installed()
         except Exception:
             _log("刷新 DIY 工作台失败:\n" + traceback.format_exc())
 
@@ -316,13 +282,15 @@ class Workbench:
         note = "卡包「%s」· %d 张 · %s" % ((pack or {}).get("title", ""), len((pack or {}).get("tabs", [])),
                                        self._target_text(short=True))
         self.effect_page.editor.restore_script.setEnabled("before_script_blocks" in diy)
+        notes = store.conversion_notes(diy)
+        self.effect_page.legacy_review.setVisible(bool(notes))
+        self.effect_page.legacy_review.setText("旧版效果可能有变化，查看 %d 条转换提示" % len(notes)
+                                              if diy.get("convert_notes") else "旧版效果已保留原稿，点击复核转换")
         self.effect_page.show_card(diy["blocks"], result.rec, summary, result, settings["setnames"],
                                    self._text_same(tab, result), note, problem, setcode_text)
         self.effect_page.show_design(diy.get("design_text") or "", store.text_matches(diy.get("design_text"), result.desc))
-        uid = tab.get("_card_uid")
-        if uid in self._last_check and not result.error:
-            self.effect_page.add_check_lines(self._last_check[uid])
-            self.effect_page.tabs.setCurrentIndex(0)
+        if not result.error:
+            self.effect_page.set_check_lines(self._checked_lines(tab, pack), reveal=False)
 
     def _refresh_pack(self, pack, selected_counter=""):
         if pack is None:
@@ -330,8 +298,9 @@ class Workbench:
         settings = store.pack_diy(pack)
         tab_now, _ = self.current()
         known = self.known_codes(pack)               # None：还在后台读
-        from . import pack_cards, project_numbers
         from ygopack.number_index import NumberIndex
+
+        from . import pack_cards, project_numbers
         other = project_numbers.add_other_packs(NumberIndex(), self.manager().packs, pack)
         if known is not None:
             known = {**other.cards, **known}
@@ -553,7 +522,7 @@ class Workbench:
         diy = store.card_diy(tab)
         diy["blocks"] = self.effect_page.model
         store.set_card_diy(tab, diy)
-        self._last_check.pop(tab.get("_card_uid"), None)
+        self._invalidate_check(tab)
         self._save_state()
         QTimer.singleShot(0, self.refresh)
 
@@ -617,7 +586,7 @@ class Workbench:
         tab_now, _ = self.current()
         editor = getattr(self.app, "otcg_widget", None)
         from . import pack_cards
-        from .import_numbers import rewrite_cards, check_script_renumber
+        from .import_numbers import check_script_renumber, rewrite_cards
         try:
             reserved = self._external_numbers(pack).cards.keys() | pack_cards.index({"tabs": store.pack_tokens(pack)}).keys()
             assigned = store.assign_codes(tabs, settings["code_start"], settings["code_step"], reserved)
@@ -691,55 +660,78 @@ class Workbench:
             self._core = Core()
         return self._core
 
-    def _check_current(self):
+    def _invalidate_check(self, tab):
+        self._last_check.pop(tab.get("_card_uid"), None)
+        self.effect_page.set_check_lines([], reveal=False)
+
+    def _checked_lines(self, tab, pack):
+        uid = tab.get("_card_uid")
+        cached = self._last_check.get(uid)
+        if cached and cached[0] == check_inputs(tab, pack)[0]:
+            return cached[1]
+        self._last_check.pop(uid, None)
+        return []
+
+    def _check_current(self, findings=()):
         tab, pack = self.current()
         if tab is None or self._busy:
             return
+        uid = tab.get("_card_uid")
+        self._last_check.pop(uid, None)
         result = store.generate(tab)
         if result.error or not result.lua:
-            self.effect_page.add_check_lines([("×", result.error or "这张卡没有脚本")])
+            self.effect_page.set_check_lines([("×", result.error or "这张卡没有脚本")])
             return
-        rec = dict(result.rec)
+        rec, model = deepcopy((result.rec, result.model))
         rec["code"] = rec["code"] or 100000000    # 还没卡号也能检查
         lua = result.lua.encode("utf-8")
-        uid = tab.get("_card_uid")
-        from .pack_cards import with_inputs
-        inputs = with_inputs(tab, pack, [{}]).get("_pack_inputs", {})
+        stamp, inputs = check_inputs(tab, pack)
+        inputs = deepcopy(inputs)
+        pending = (stamp, [("…", "正在测试沙盒里检查……")])
+        self._last_check[uid] = pending
         self._busy = True
 
         def work():
-            from sandbox.probe import load_check
             from sandbox.fixtures import install_pack_inputs
-            from ygopack.cardinfo import referenced_tokens
-            from ygopack.cardinfo import token_records
+            from sandbox.probe import load_check
+            from ygopack.cardinfo import referenced_tokens, token_records
             with self._core_lock:
                 core = self.core()
                 core.overrides = {}
-                install_pack_inputs(core, inputs, referenced_tokens(result.model), referenced_tokens(result.model, "official"))
+                install_pack_inputs(core, inputs, referenced_tokens(model), referenced_tokens(model, "official"))
                 core.add_card(rec)
-                for token in token_records(result.model, rec["code"]):    # DIY 衍生物
+                for token in token_records(model, rec["code"]):    # DIY 衍生物
                     core.add_card(token)
                 return load_check(core, rec["code"], lua, companions=core.overrides)
 
         def done(value, error):
             self._busy = False
+            current, current_pack = self.current()
+            if current is not tab or current_pack is not pack or current.get("_card_uid") != uid:
+                self._last_check.pop(uid, None)
+                return
+            if self._last_check.get(uid) is not pending or check_inputs(tab, pack)[0] != stamp:
+                self._last_check.pop(uid, None)
+                self.effect_page.set_check_lines([], reveal=False)
+                return
             if error:
                 lines = [("×", "沙盒检查没能运行：%s" % error.strip().splitlines()[-1])]
             else:
                 loaded, errs = value
                 lines = [("√", "脚本能被引擎加载、注册效果，发动检查没有出错（测试沙盒）")] if loaded and not errs else \
-                    [("×", "脚本没有被读到")] if not loaded else [("×", e) for e in errs]
-            self._last_check[uid] = lines
-            self.effect_page.add_check_lines(lines)
-            self.code_page.show_lines(self._script_findings + lines)
-            self._script_findings = []
+                    [("×", "脚本没有被读到")] if not loaded else [("×", e) for e in dict.fromkeys(errs)]
+            self._last_check[uid] = (stamp, lines)
+            self.effect_page.set_check_lines(lines, reveal=False)
+            if self.code_page.card_key == uid and not self.code_page.editor.document().isModified():
+                self.code_page.show_lines([*findings, *lines])
 
-        self.effect_page.add_check_lines([("…", "正在测试沙盒里检查……")])
+        self.effect_page.set_check_lines(pending[1])
         self._run_async(work, done)
 
     def _edit_media(self):
+        from editors.tab_storage import _card_tabs_asset_dir
+
         from .media_dialog import MediaDialog
-        from card_tabs import _card_tabs_asset_dir
         tab, _ = self.current()
         if tab is not None and MediaDialog(tab, _card_tabs_asset_dir(), self.panel).exec_():
             self.manager()._request_write_state()
@@ -755,15 +747,28 @@ class Workbench:
         title = "c%s.lua  ·  %s" % (code or "（还没有卡号）", data.get("name", ""))
         self.code_page.show_card(tab.get("_card_uid"), title, diy.get("script") or result.lua, result.desc or data.get("effect_text", ""),
                                  result.strings or [], diy.get("strings") or {}, bool(diy.get("script")))
+        if not self.code_page.editor.document().isModified():
+            self.code_page.show_lines(self._checked_lines(tab, pack or self.current()[1]))
+
+    def _script_tab(self):
+        """切卡后的排队刷新完成前，编辑器仍然属于上一张卡。"""
+        tab, _ = self.current()
+        if tab is not None and tab.get("_card_uid") == self.code_page.card_key:
+            return tab
+        self.code_page.show_lines([("!", "卡片已切换，请等待脚本页刷新后再操作")])
+        return None
 
     def _save_script(self):
-        tab, _ = self.current()
+        tab = self._script_tab()
         if tab is None:
-            return
-        diy = store.card_diy(tab)
+            return False
         text = self.code_page.text()
-        if text.strip():
-            diy["script"] = text
+        if not text.strip():
+            self.code_page.show_lines([("×", "脚本为空，未保存。要恢复积木生成的脚本，请点「改回积木生成」")])
+            return False
+        diy = store.card_diy(tab)
+        self._invalidate_check(tab)
+        diy["script"] = text
         strings = self.code_page.custom_strings()
         if strings:
             diy["strings"] = strings
@@ -772,28 +777,35 @@ class Workbench:
         self.code_page.editor.document().setModified(False)
         self.manager()._request_write_state()
         self._refresh_code(tab)
-        self.code_page.show_lines(self.code_page.diagnostics() or [("√", "已保存，静态检查通过；能不能运行请点「检查报错」")])
+        self.code_page.show_lines(self.code_page.diagnostics() or [("√", "已保存，静态检查通过。请点「检查报错」验证运行结果")])
+        return True
 
     def _reset_script(self):
-        tab, _ = self.current()
+        tab = self._script_tab()
         if tab is None or not store.card_diy(tab).get("script"):
             return
         if QMessageBox.question(self.panel, "改回积木生成", "手写的脚本会被删除，改用积木生成。确定吗？",
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
+        if tab is not self._script_tab():
+            return
         store.card_diy(tab).pop("script", None)
+        self._invalidate_check(tab)
         self.code_page.editor.document().setModified(False)
         self.code_page.card_key = None
         self.manager()._request_write_state()
         self._refresh_code(tab)
 
     def _check_script(self):
-        self._save_script()
+        if not self._save_script():
+            return
+        if self._busy:
+            self.code_page.show_lines([("…", "脚本已保存，沙盒正忙，请稍后再检查")])
+            return
         found = self.code_page.diagnostics()
         if any(mark == "×" for mark, _ in found):
             return
-        self._script_findings = found
-        self._check_current()
+        self._check_current(found)
 
     def _generate_script(self):
         """把请求发给伊格尼斯；写好的脚本走候选，玩家应用后才生效。"""
@@ -807,7 +819,7 @@ class Workbench:
             controller.send()
 
     def _export_code_image(self):
-        tab, _ = self.current()
+        tab = self._script_tab()
         if tab is None:
             return
         path, _ = QFileDialog.getSaveFileName(self.panel, "导出代码图片", "c%s.png" % ((tab.get("data") or {}).get("cardpass") or "script"), "PNG 图片 (*.png)")
@@ -821,7 +833,7 @@ class Workbench:
         return os.path.join(folder, "c%s.lua" % ((tab.get("data") or {}).get("cardpass") or tab.get("_card_uid")))
 
     def _open_script(self):
-        tab, _ = self.current()
+        tab = self._script_tab()
         if tab is None:
             return
         path = self._script_path(tab)
@@ -831,7 +843,7 @@ class Workbench:
         self.code_page.show_lines([("…", "已用外部编辑器打开，改完保存后点「重新载入」")])
 
     def _reload_script(self):
-        tab, _ = self.current()
+        tab = self._script_tab()
         if tab is None:
             return
         path = self._script_path(tab)
@@ -852,159 +864,8 @@ class Workbench:
             self.manager()._request_write_state()
 
     def _assets(self):
-        from card_tabs import _card_tabs_asset_dir
+        from editors.tab_storage import _card_tabs_asset_dir
         return _card_tabs_asset_dir()
-
-    def _transfer(self, action):
-        from . import transfer
-        m = self.manager()
-        tab, pack = self.current()
-        if m is None or pack is None:
-            return
-        if action == "import":
-            path, _ = QFileDialog.getOpenFileName(self.panel, "导入卡片或卡包", "", "卡片、卡包或数据库 (*.ydiy *.ypk *.zip *.cdb)")
-            if path:
-                self._import_path(path)
-            return
-        m._save_current_snapshot(full=True)
-        single = action in ("export_card", "text_card")
-        title = (tab if single else pack).get("title") or "DIY"
-        if action.startswith("text_"):
-            self._export_text(title, [tab] if single else pack.get("tabs", []))
-            return
-        filters = "YGODIY 文件 (*.ydiy);;MDPro3 卡包 (*.ypk);;卡片数据库 (*.cdb)"
-        path, chosen = QFileDialog.getSaveFileName(self.panel, "导出这张卡" if single else "导出这个卡包", title, filters)
-        if not path:
-            return
-        ext = os.path.splitext(path)[1].lower()
-        if ext not in (".cdb", ".ypk", transfer.EXTENSION):
-            ext = ".cdb" if "*.cdb" in chosen else ".ypk" if "*.ypk" in chosen else transfer.EXTENSION
-            path += ext
-        from .token_catalog import single_pack
-        if not single:
-            self._ensure_pack_id(pack)
-        scope = single_pack(pack, tab, title) if single else pack
-        if ext in (".cdb", ".ypk"):
-            self._export(False, scope, path)
-            return
-        transfer.export_file(path, "card" if single else "pack", title, scope["tabs"], scope.get("diy"), self._assets())
-        self.pack_page.show_results([("√", "已导出到 %s" % path)], "导出完成", True)
-
-    def _export_text(self, title, tabs):
-        from . import card_text
-        path, _ = QFileDialog.getSaveFileName(self.panel, "导出卡片文字", title + ".txt", "文本文件 (*.txt)")
-        if not path:
-            return
-        try:
-            card_text.export(path, tabs, self.counters.labels(self.current()[1]))
-        except OSError as error:
-            QMessageBox.warning(self.panel, "导出失败", "文件写不进去：%s" % error)
-            return
-        self.pack_page.show_results([("√", "已导出到 %s" % path)], "导出完成", True)
-
-    def _import_path(self, path):
-        from . import transfer
-        from diy_workbench.ai.project_access import ProjectAccess
-        project = ProjectAccess(self.app)
-        target = self.current()[1]
-        assets, defaults = self._assets(), self.manager()._default_data
-        self.pack_page.show_results([("…", "正在读取卡包……")])
-
-        def done(result, error):
-            if error:
-                QMessageBox.warning(self.panel, "导入失败", "这个文件读不出来：" + error.strip().splitlines()[-1])
-                return
-            if (result["kind"] == "card" or not result["tabs"]) and not any(pack is target for pack in self.manager().packs):
-                QMessageBox.warning(self.panel, "导入失败", "读取期间目标卡包已被删除。")
-                return
-            self.import_result(project, result, target)
-
-        self._run_async(lambda: transfer.read_file(path, assets, defaults), done)
-
-    def import_result(self, project, result, target=None):
-        """卡片加进当前卡包，卡包文件新建一个卡包；导入后切到导入的第一张卡。"""
-        from .pack_import import apply
-        project.flush()
-        try:
-            tabs, attached, notes, conflicts = apply(self, project, result, target if target is not None else self.current()[1])
-        except (OSError, ValueError) as error:
-            QMessageBox.warning(self.panel, "导入失败", str(error))
-            return
-        if not tabs:
-            self.tabs.setCurrentWidget(self.pack_page)
-            self.pack_page.name_tabs.setCurrentWidget(self.pack_page.token_list)
-        lines = [("√", "导入了 %d 张卡、%d 种附属衍生物" % (len(tabs), len(attached)))]
-        lines.extend(("!", message) for message in notes)
-        lines.extend(("×", message) for message in conflicts)
-        self.pack_page.show_results(lines, "已作为草稿导入，安装前请解决编号冲突" if conflicts else "导入完成", not conflicts)
-        self.refresh()
-
-    # ------------------------------------------------------------ 已安装
-
-    def _recycle_folder(self):
-        from ygopack import mdpro3
-        return os.path.join(mdpro3.app_dir(), "DIY卡包导出", "回收站")
-
-    def _refresh_installed(self):
-        from . import transfer
-        from ygopack import expansion, mdpro3
-        from ygopack.install import installed_problems
-        target, note = mdpro3.expansions_dir()
-        self._installed_revision += 1
-        revision = self._installed_revision
-
-        def scan():
-            issues = installed_problems(mdpro3.target_game(target), target) if target else []
-            return expansion.list_packs(target), transfer.recycled(self._recycle_folder()), issues
-
-        def done(value, error):
-            if revision != self._installed_revision:
-                return
-            rows, recycled, issues = value or ([], [], [error.strip().splitlines()[-1]] if error else [])
-            self.installed_page.show_packs(target or note, rows, issues)
-            self.installed_page.show_bin(recycled)
-
-        self._run_async(scan, done)
-
-    def _open_expansions(self):
-        from ygopack import mdpro3
-        target, _ = mdpro3.expansions_dir()
-        if target and os.path.isdir(target):
-            QDesktopServices.openUrl(QUrl.fromLocalFile(target))
-
-    def _uninstall(self, path):
-        from . import transfer
-        from ygopack import expansion, mdpro3
-        if not os.path.basename(path).startswith(expansion.YGODIY_PREFIX):
-            QMessageBox.information(self.panel, "不能卸载", "这个卡包不是 YGODIY 导出的，请自己在目录里管理。")
-            return
-        if QMessageBox.question(self.panel, "卸载卡包", "要从 MDPro3 卸载 %s 吗？\n卡包会进回收站，它解压出来的动态卡图也会清除，恢复后 MDPro3 会重新解压。" % os.path.basename(path),
-                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
-            _, removed = transfer.uninstall(path, self._recycle_folder(), mdpro3.expansions_dir()[0])
-            self.installed_page.notice = "已卸载，清除了 %d 个动态卡图。" % removed
-            self._invalidate_index()
-            self._refresh_installed()
-
-    def _restore_pack(self, path):
-        from . import transfer
-        from ygopack import mdpro3
-        target, note = mdpro3.expansions_dir()
-        try:
-            if not target:
-                raise ValueError(note)
-            transfer.restore(path, target, mdpro3.target_game(target))
-        except (OSError, ValueError) as error:
-            QMessageBox.warning(self.panel, "恢复失败", str(error))
-            return
-        self._invalidate_index()
-        self._refresh_installed()
-
-    def _purge_pack(self, path):
-        from . import transfer
-        if QMessageBox.question(self.panel, "彻底删除", "彻底删除 %s 吗？删除后不能恢复。" % os.path.basename(path),
-                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
-            transfer.purge(path)
-            self._refresh_installed()
 
     def _edit_card_data(self):
         from .card_data_dialog import CardDataDialog
@@ -1012,6 +873,19 @@ class Workbench:
         if tab is not None and CardDataDialog(tab, self.panel).exec_():
             self.manager()._request_write_state()
             self.refresh()
+
+    def _save_for_export(self, manager, finished=None):
+        try:
+            if manager._save_current_snapshot(full=True):
+                return True
+            message = "无法取得当前卡片的数据，已停止导出。请等卡片加载完成后重试。"
+        except Exception as exc:
+            _log("导出前保存当前卡失败:\n" + traceback.format_exc())
+            message = "保存当前卡失败，已停止导出。%s" % exc
+        self.pack_page.show_results([("×", message)], "导出失败", False)
+        if finished:
+            finished(False, [], message, False)
+        return False
 
     def _export(self, install, pack=None, save_to=None, marks=(), finished=None):
         """finished 给 AI 用：(成功, 结果行, 总结, 沙盒验证没过)。marks 非空表示玩家已同意强制导出。"""
@@ -1023,10 +897,8 @@ class Workbench:
         pack = pack or self.current()[1]
         if m is None or pack is None:
             return
-        try:
-            m._save_current_snapshot(full=True)   # 当前卡的最新数据（含卡图）
-        except Exception:
-            _log("导出前保存当前卡失败:\n" + traceback.format_exc())
+        if not self._save_for_export(m, finished):
+            return
         if not install and not save_to:
             save_to, chosen = QFileDialog.getSaveFileName(self.panel, "导出卡包", "ygodiy-%s" % pack.get("title", "DIY"),
                                                         "MDPro3 卡包 (*.ypk);;卡片数据库 (*.cdb)")
@@ -1037,9 +909,14 @@ class Workbench:
         from ygopack import mdpro3
         if any(existing is pack for existing in m.packs):
             self._ensure_pack_id(pack)
-        manifest = store.manifest(pack, pack.get("tabs", []))
+        manifest = deepcopy(store.manifest(pack, pack.get("tabs", [])))
+        from .legacy_review import confirm_export
+        if not confirm_export(self.panel, manifest):
+            if finished:
+                finished(False, [], "已取消导出，请先复核旧版效果。", False)
+            return
         try:
-            from card_tabs import _card_tabs_asset_dir
+            from editors.tab_storage import _card_tabs_asset_dir
             assets = _card_tabs_asset_dir()
         except Exception:
             assets = os.path.join(mdpro3.app_dir(), "制卡器标签页资源")
@@ -1055,7 +932,7 @@ class Workbench:
                 return verify(out, (), self.core())
 
         def work():
-            from .pack_export import write
+            from .pack_export import _verify_lines, write
             return write(manifest, out_dir, assets, save_to, marks, verify_file, _verify_lines)
 
         def done(value, error):

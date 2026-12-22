@@ -50,21 +50,23 @@ def _read(path):
 
 class SandboxWorker(QThread):
     progressed = pyqtSignal(dict)
+    repairing = pyqtSignal()
     completed = pyqtSignal(dict)
 
-    def __init__(self, document, scenarios, parent=None, runtime=None):
+    def __init__(self, document, scenarios, parent=None, runtime=None, *, trial=None):
         super().__init__(parent)
         self.document, self.scenarios = copy.deepcopy(document), copy.deepcopy(scenarios)
         self.runtime = runtime
+        self.trial = copy.deepcopy(trial)
         self.cancel_flag = threading.Event()
 
     def cancel(self):
         self.cancel_flag.set()
 
-    def _scene(self, scene, folder, runtime):
+    def _scene(self, scene, folder, runtime, document):
         source, target = folder / "input.json", folder / "output.json"
         target.unlink(missing_ok=True)
-        source.write_text(json.dumps({"document": self.document, "scenario": scene, "runtime": str(runtime)},
+        source.write_text(json.dumps({"document": document, "scenario": scene, "runtime": str(runtime)},
             ensure_ascii=False), encoding="utf-8", newline="\n")
         env = {k: v for k, v in os.environ.items() if not any(p in k.upper() for p in ("API_KEY", "APIKEY", "SECRET", "TOKEN"))}
         started = time.monotonic()
@@ -95,8 +97,23 @@ class SandboxWorker(QThread):
             detail = error_log.read(4000).decode("utf-8", "replace")
             return {"status": "进程异常", "exit_code": process.returncode, "errors": [detail or "沙盒进程未返回结果。"], "checks": []}
 
+    def _execute(self, scene, folder, runtime, document):
+        started = time.monotonic()
+        expected = scene.get("expect", [])
+        try:
+            expected = apply_template(copy.deepcopy(scene))["expect"]
+            result = self._scene(scene, folder, runtime, document)
+        except Exception as error:
+            result = {"status": "环境异常", "errors": [type(error).__name__ + "：" + str(error)[:600]], "checks": []}
+        if result["status"] != "通过" and "unreached_assertions" not in result:
+            result["unreached_assertions"] = expected
+        result.update(card_uid=document.get("_card_uid"), scenario_id=scene["id"], name=scene["name"], effect=scene["effect"], basis=scene["basis"],
+                      template=scene["template"], revision=revision(document), scenario_revision=scenario_revision(scene, document),
+                      seconds=round(time.monotonic() - started, 3))
+        return result
+
     def run(self):
-        results = []
+        results, trial = [], []
         try:
             from sandbox.core import default_mdpro3
             source = Path(self.runtime or default_mdpro3())
@@ -112,22 +129,18 @@ class SandboxWorker(QThread):
                 for scene in self.scenarios:
                     if self.cancel_flag.is_set():
                         break
-                    started = time.monotonic()
-                    expected = scene.get("expect", [])
-                    try:
-                        expected = apply_template(copy.deepcopy(scene))["expect"]
-                        result = self._scene(scene, folder, runtime)
-                    except Exception as error:
-                        result = {"status": "环境异常", "errors": [type(error).__name__ + "：" + str(error)[:600]], "checks": []}
-                    if result["status"] != "通过" and "unreached_assertions" not in result:
-                        result["unreached_assertions"] = expected
-                    result.update(scenario_id=scene["id"], name=scene["name"], effect=scene["effect"], basis=scene["basis"],
-                        template=scene["template"], revision=revision(self.document), scenario_revision=scenario_revision(scene, self.document),
-                        seconds=round(time.monotonic() - started, 3))
+                    result = self._execute(scene, folder, runtime, self.document)
                     results.append(result)
                     self.progressed.emit(result)
+                failures = ("失败", "编译失败", "加载失败", "执行受阻")
+                if self.trial and not self.cancel_flag.is_set() and any(r["status"] in failures for r in results):
+                    self.repairing.emit()
+                    for scene in self.scenarios:
+                        if self.cancel_flag.is_set():
+                            break
+                        trial.append(self._execute(scene, folder, runtime, self.trial))
         except Exception as error:
             self.completed.emit({"results": results, "error": "沙盒无法运行：%s：%s" % (type(error).__name__, str(error)[:600]),
                                  "cancelled": self.cancel_flag.is_set()})
             return
-        self.completed.emit({"results": results, "cancelled": self.cancel_flag.is_set()})
+        self.completed.emit({"results": results, "trial": trial, "cancelled": self.cancel_flag.is_set()})

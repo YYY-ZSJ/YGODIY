@@ -61,6 +61,7 @@ class Core:
 
         self.zip = zipfile.ZipFile(os.path.join(mdpro3, "Data", "script.zip"))
         self.cdb, self.names = {}, {}
+        self.effect_numbers = {}  # 临时卡的 Stringid 槽号和卡文编号可能不同
         from ygopack import sqlite
         with contextlib.closing(sqlite.connect(os.path.join(mdpro3, "Data", "locales", "zh-CN", "cards.cdb"), readonly=True)) as con:
             for row in con.query("select id,alias,setcode,type,level,attribute,race,atk,def from datas"):
@@ -109,12 +110,13 @@ class Core:
                     self.pack_scripts[os.path.basename(entry)] = z.read(entry)
         return codes
 
-    def add_card(self, rec):
+    def add_card(self, rec, *, effect_numbers=None):
         """临时加入一张还没进任何 cdb 的卡（DIY 工作台检查单张卡时用）。rec 是 ygopack 的 cdb 记录。"""
         from ygopack.cdb import pack_setcode
         self.cdb[rec["code"]] = (rec["code"], rec.get("alias", 0), pack_setcode(rec.get("setcodes", [])), rec["type"],
                                  rec["level"], rec["attribute"], rec["race"], rec["atk"], rec["def"])
         self.names[rec["code"]] = rec["name"]
+        self.effect_numbers[rec["code"]] = effect_numbers or {}
 
     @contextlib.contextmanager
     def as_exported(self, code):

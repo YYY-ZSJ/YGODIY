@@ -20,7 +20,7 @@ class SandboxController:
         if isinstance(data, ScenarioEdit):
             from .sandbox_view import expectation_text
             box = QMessageBox(self.controller.panel)
-            box.setWindowTitle("修改已失败的测试反例")
+            box.setWindowTitle("复核测试要求变更")
             box.setText("「%s」%s。\n这次修改可能避开原来的错误。是否允许生成这项修改候选？" % (data.before["name"], data.reason))
             before = "；".join(expectation_text(c) for c in data.before["expect"][:4])
             after = "；".join(expectation_text(c) for c in data.after["expect"][:4])
@@ -41,13 +41,18 @@ class SandboxController:
             return {"ok": False, "error": "沙盒仍在结束上一项任务，请稍后再试。"}
         ctl = self.controller
         answer, target, job = ctl.answer, ctl.target, data
-        request["expires_at"] = time.monotonic() + (SCENE_TIMEOUT + 3) * len(job.scenarios) + 30
-        self.worker = worker = SandboxWorker(job.document, job.scenarios, ctl.panel)
+        rounds = 2 if job.trial else 1
+        request["expires_at"] = time.monotonic() + (SCENE_TIMEOUT + 3) * len(job.scenarios) * rounds + 30
+        self.worker = worker = SandboxWorker(job.document, job.scenarios, ctl.panel, trial=job.trial)
         request["sandbox_worker"] = worker
         record_errors = []
         def progress(result):
-            result = dict(result, card_uid=job.uid)
+            result = dict(result, card_label=job.document.get("data", {}).get("name", ""))
+            result.setdefault("card_uid", job.uid)
+            from .task_progress import progress as set_progress
             answer["test_reports"] = answer.get("test_reports", []) + [result]
+            stage = "重测" if result.get("repaired") else "对局测试"
+            set_progress(answer, stage, f'{result["name"]} · {result["status"]}')
             try:
                 saved = ctl.operations.sandbox.record(job, result)
                 if not saved["ok"]:
@@ -62,10 +67,13 @@ class SandboxController:
                     output = {"ok": False, "error": value.get("error") or "结果已收到，但未写入候选：" + "；".join(record_errors),
                               "error_code": "sandbox_unavailable"}
                 else:
+                    debug = {}
+                    if job.trial and not value.get("cancelled"):
+                        debug = self._try_repair(request, job, value, progress)
                     verification = ctl.operations.sandbox.evidence(job.uid) if ctl.operations.changes.current is job.plan else {}
                     output = {"ok": True, "risk": "modify", "data": {
                         "status": "applied" if job.plan.auto else "pending", "affected_modes": ["DIY 工作台"],
-                        "results": value["results"], "cancelled": value.get("cancelled"), "verification": verification,
+                        **debug, "results": value["results"], "cancelled": value.get("cancelled"), "verification": verification,
                         "note": "只对已完成的情景有测试证据；缺项/过期/执行受阻均未验证。"}}
                 ctl._operation_done(request, output)
             except Exception:
@@ -76,12 +84,33 @@ class SandboxController:
             self.worker = None
             worker.deleteLater()
             ctl._close_when_idle()
+        worker.repairing.connect(lambda: ctl.panel.status.setText("发现失败，正在独立副本中试修并重跑原例…"))
         worker.progressed.connect(progress)
         worker.completed.connect(completed)
         worker.finished.connect(finished)
         ctl.panel.status.setText("正在按意图运行沙盒；可以停止。")
         worker.start()
         return None
+
+    def _try_repair(self, request, job, value, progress):
+        ctl = self.controller
+        trial = value.get("trial")
+        if not trial:
+            return {"debug": "未取得可复现的失败，未修改积木。"}
+        failures = [{"id": r["scenario_id"], "errors": r.get("errors", [])[:3],
+                     "checks": [c for c in r.get("checks", []) if not c["passed"]]}
+                    for r in value["results"] if r["status"] != "通过"]
+        if (not ctl.worker or ctl.worker.cancel_flag.is_set() or time.monotonic() > request["expires_at"]
+                or not ctl._target_exists()):
+            return {"debug": "请求已经终止，试修未写入。"}
+        try:
+            ctl.operations.sandbox.accept_trial(job, trial)
+        except ValueError as exc:
+            return {"debug": str(exc), "trial_errors": [r.get("errors") for r in trial if r.get("errors")]}
+        for result in trial:
+            progress(dict(result, repaired=True))
+        value["results"] = trial
+        return {"debug": "已按原文局部修正，保留失败记录，重跑原例通过。", "failures": failures, "corrected": job.repairs}
 
     def cancel(self):
         if self.worker is not None:
@@ -100,23 +129,24 @@ class SandboxController:
         plan = self.controller.operations.changes.current
         if plan is None:
             return ""
-        touches = any(c["key"][-1] in ("blocks", "tests", "effect_text", "design_text") for c in plan.cells.values())
-        claim = bool(re.search(r"已实现|与原文一致|全部.*通过|完全.*一致", answer.get("text", "")))
-        if not touches and not claim:
-            return ""
-        targets = {r["card_uid"] for r in answer.get("test_reports", []) if r.get("card_uid")}
-        targets.update(c["key"][1] for c in plan.cells.values() if c["key"][0] != "editor" and c["key"][-1] in ("blocks", "tests", "effect_text", "design_text"))
-        if not targets and plan.target:
-            targets.add(plan.target)
+        from ygopack.cardinfo import DUEL_DIY_FIELDS, DUEL_FIELDS
+        fields = set(DUEL_FIELDS + DUEL_DIY_FIELDS + ("tests",))
+        targets = {c["key"][1] for c in plan.cells.values()
+                   if c["key"][0] != "editor" and c["key"][-1] in fields}
+        targets.update(card["_card_uid"] for card in plan.created_cards())
+        targets.update(r["card_uid"] for r in answer.get("test_reports", []) if r.get("card_uid"))
+        claim = bool(re.search(r"已实现|与原文一致|通过|已验证|全部成功|完全.*一致|验证成功|全部达成", answer.get("text", "")))
+        if not targets and claim:
+            if plan.target:
+                targets.add(plan.target)
         if not targets:
-            return "没有卡片测试证据；未验证。"
-        values = [self.controller.operations.sandbox.evidence(uid) for uid in sorted(targets)]
-        evidence = {"requirements": [r for value in values for r in value["requirements"]],
-                    "unverified_scenarios": [r for value in values for r in value["unverified_scenarios"]],
-                    "passed": sum(value["passed"] for value in values), "total": sum(value["total"] for value in values),
-                    "verified": all(value["verified"] for value in values)}
+            return "没有本卡测试证据，尚未验证。" if claim else ""
+        from .evidence_scope import summary
+        evidence = summary(self.controller.operations.sandbox, sorted(targets))
         answer["verification"] = evidence
-        return "尚有未验证或过期的边界，请查看测试清单；不能据此认定整张卡与原文完全一致。" if not evidence["verified"] else ""
+        if not evidence["verified"]:
+            return "测试清单仍有缺项或旧结果，请以逐卡验收为准。"
+        return ""
 
     def shutdown(self):
         self.cancel()

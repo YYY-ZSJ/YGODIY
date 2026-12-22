@@ -22,7 +22,8 @@ def snapshot(record):
     result = dict(record)
     result["messages"] = [dict(m, **({"events": list(m["events"])} if "events" in m else {}),
                                **({"reasoning_parts": [dict(part) for part in m["reasoning_parts"]]} if "reasoning_parts" in m else {}),
-                               **({"changes": dict(m["changes"])} if m.get("changes") else {}))
+                               **({"changes": dict(m["changes"])} if m.get("changes") else {}),
+                               **({"stages": list(m["stages"])} if m.get("stages") else {}))
                           for m in record["messages"]]
     result["wire"] = list(record.get("wire", []))
     result["summaries"] = list(record.get("summaries", []))

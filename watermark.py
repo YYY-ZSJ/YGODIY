@@ -9,7 +9,7 @@ from PIL import Image
 from PyQt5.QtCore import QTimer, Qt
 from PyQt5.QtGui import QColor, QImage, QPainter, QPixmap
 
-from common import _call_original, _tab_log
+from common import _tab_log
 from utils import rpath, runtime_resource_path
 
 
@@ -278,22 +278,3 @@ def _watermark_change_with_pendulum(self):
         _extend_secret_watermark_for_pendulum(self)
     except Exception:
         _tab_log("secret watermark pendulum extend error:\n" + traceback.format_exc())
-
-
-def _recheck_secret_watermark_after(method):
-    """宿主方法的装饰器：方法执行完后，在下一轮事件循环按最终的卡片状态重查一次秘密水印。
-
-    用于打开卡片、换卡种 / 灵摆比例 / Zack、查卡完成、随机一卡这些会改变「是不是灵摆卡」的入口。
-    """
-    def wrapped(self, *args, **kwargs):
-        # Qt 信号可能多传参数（如 clicked -> bool），按原方法签名裁掉，否则槽函数里的 TypeError 会让程序退出
-        result = _call_original(method, self, args, kwargs)
-        try:
-            _schedule_secret_watermark_recheck(self)
-        except Exception:
-            _tab_log("secret watermark wrap %s error:\n" % method.__name__ + traceback.format_exc())
-        return result
-
-    wrapped.__name__, wrapped.__qualname__, wrapped.__doc__ = method.__name__, method.__qualname__, method.__doc__
-    wrapped.__wrapped__ = method
-    return wrapped

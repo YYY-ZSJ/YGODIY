@@ -20,6 +20,7 @@ from PyQt5.QtWidgets import (
 
 from blocks import catalog
 from blocks.compile import CompileError, check, compile_card
+from blocks.event_timing import can_choose_timing
 from blocks.read import read_full
 
 ROLE = Qt.UserRole               # "block" / "slot"
@@ -572,6 +573,7 @@ class FieldPanel(QWidget):
 
     def show_item(self, tree, it):
         self.item = None
+        self.inputs = {}
         while self.form.rowCount():
             self.form.removeRow(0)
         self.item = it if it is not None and it.data(0, ROLE) == "block" else None
@@ -599,11 +601,25 @@ class FieldPanel(QWidget):
                 lab.setWordWrap(True)
                 lab.setMaximumWidth(220)
             widget = self.widget(tree, name, ftype, opt, node.get(name))
+            self.inputs[name] = widget
             self.form.addRow(lab, widget)
             if name == "setcode":
                 code_edit = widget
         if code_edit is not None and self.setcode_actions is not None:
             self.form.addRow(self.setcode_actions(code_edit))
+        self.update_choices(node)
+
+    def update_choices(self, node):
+        if node["block"] == "effect":
+            supported = can_choose_timing(node, catalog.events_of(node))
+            timing = self.inputs["timing"]
+            # 切换类型时保留用户的设置。如组合不再适用，仍可改回自动。
+            timing.setEnabled(supported or node.get("timing", "auto") != "auto")
+            for index in range(1, timing.count()):
+                timing.model().item(index).setEnabled(supported)
+            timing.setToolTip("场合允许延后响应，时可能错过时点。" if supported else "此类时机请使用自动。")
+        elif node["block"] == "continuous":
+            self.inputs["face"].setEnabled(node.get("mode") == "zone")
 
     def widget(self, tree, name, ftype, opt, value):
         if ftype == "choice":
@@ -696,7 +712,9 @@ class FieldPanel(QWidget):
             return w
         if ftype == "int":
             w = QSpinBox()
-            if name == "code":
+            if name == "steps" and self.item.data(0, ROLE_NODE)["block"] == "rank_up":
+                w.setRange(1, catalog.MAX_RANK_STEPS)
+            elif name == "code":
                 w.setRange(0, catalog.MAX_CARD_CODE)
             elif name == "index" and self.item.data(0, ROLE_NODE)["block"] == "ls_hint":
                 w.setRange(0, 15)
@@ -726,6 +744,7 @@ class FieldPanel(QWidget):
             return
         node.update(values)
         self.item.setData(0, ROLE_NODE, node)
+        self.update_choices(node)
         tree.paint(self.item)
         self.changed.emit()
 
@@ -933,7 +952,8 @@ class BlockEditor(QWidget):
             self.lua.setPlainText(compile_card(copy.deepcopy(card)))
         except CompileError as ex:
             self.lua.setPlainText("-- 还拼不完整：%s" % ex)
-            problems.append(str(ex))
+            if not any(p.endswith(str(ex)) for p in problems):
+                problems.append(str(ex))
         except Exception as ex:                      # 原型：翻译器还不认识的组合
             self.lua.setPlainText("-- 翻译失败：%r" % ex)
             problems.append("翻译失败：%r" % ex)

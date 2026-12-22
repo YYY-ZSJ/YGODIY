@@ -105,7 +105,11 @@ def recover_interrupted(record):
             if part.get("active"):
                 part["active"] = False
                 changed = True
-        if message.get("status") == "streaming":
+        saved = message.pop("checkpoint", None)
+        if message.get("status") in ("interrupted", "streaming") and saved and message.get("draft"):
+            message.update(status="paused", continuation=saved, note="任务意外中断。已保留上一次完成的步骤，点击继续前会重新核对原卡。")
+            changed = True
+        elif message.get("status") == "streaming":
             message["status"] = "interrupted"
             message["note"] = "上次请求未完成，可以重新发送。"
             changed = True

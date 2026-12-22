@@ -1,45 +1,54 @@
-from bs4 import BeautifulSoup
-from bs4.element import Tag
-import requests
-from requests.exceptions import RequestException
-from concurrent.futures import ThreadPoolExecutor
-from opencc import OpenCC
-import re
-from io import BytesIO
-from PIL import Image
 import os
-import sys
-from cryptography.fernet import Fernet
 import pickle
-from PyQt5.QtGui import QPixmap
-from PyQt5.QtCore import Qt
-from typing import List
+import re
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+
 import cloudscraper
+import requests
+from bs4 import BeautifulSoup
+from cryptography.fernet import Fernet, InvalidToken
+from opencc import OpenCC
+from PIL import Image
+from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QPixmap
+from requests.exceptions import RequestException
 
 import card_library
 from runtime_paths import rpath
+from ygopack import cardinfo
+
+_ARROW_DIRECTIONS = "↖↑↗←→↙↓↘"
 
 
-def split_detail_text(input_string: str):
+def _section(nodes):
+    """百鸽用 hr 分段，官方数据库同时有 br 和转义的换行标记。"""
+    parts = []
+    for node in nodes:
+        if node.name == "hr":
+            break
+        if node.name == "br":
+            parts.append("\n")
+        elif node.name != "div" or "text_title" not in node.get("class", []):
+            parts.append(node.get_text())
+    text = re.sub(r"<br\s*/?>", "\n", "".join(parts).strip(), flags=re.I)
+    return re.sub(r"(?<=。)\n|\n(?=●)", "", text)
 
-    stripped_string = input_string.strip()
+
+def _type_line(details):
+    name = details.find("strong")
+    if name:
+        return _section(name.next_siblings)
+    return next((line for line in details.stripped_strings if line.startswith("[")), "")
 
 
-    result = [line for line in stripped_string.splitlines() if line.strip()]
-
-    return result
-
-def execute_return(s: str, before='。'):
-    result = []
-    for i in range(len(s)):
-        if s[i] == '&':
-            if i > 0 and s[i - 1] != before and i + 1 < len(s) and s[i + 1] != '●':
-                result.append('\n')
-        else:
-
-            result.append(s[i])
-
-    return ''.join(result)
+def _result_code(row):
+    # 日英卡名和 cid 也在 h3 内。只有不带语言和 cid 标记的数字才是卡片密码。
+    for item in row.select("div.names h3 span:not([lang]):not(.cid)"):
+        code = item.get_text(strip=True)
+        if code.isascii() and code.isdigit():
+            return code
+    return ""
 
 
 def transform_mark(s: str) -> str:
@@ -52,10 +61,9 @@ def transform_mark(s: str) -> str:
 def _matching_card_result(soup, password):
     wanted = str(password).zfill(8)
     for row in soup.select("div.row.card.result"):
-        for item in row.select("div.names h3 span"):
-            code = item.get_text(strip=True)
-            if code.isdigit() and code.zfill(8) == wanted:
-                return row
+        code = _result_code(row)
+        if code and code.zfill(8) == wanted:
+            return row
     return None
 
 
@@ -70,39 +78,17 @@ class InfoFetcher:
         self.language = ''
         self.card_pass = ''
 
-        self.card_img = None
-        self.card_name = ''
-        self.card_type = '怪兽卡'
-        self.call_way = ''
-        self.extra1 = ''
-        self.extra2 = ''
-        self.level = 0
-        self.race = ''
-        self.attribute = ''
-        self.MT_type = ''
-        self.effect_text = ''
-        self.lb_text = ''
-        self.link_arrow_status = [False, False, False, False, False, False, False, False]
-        self.atk_num = ''
-        self.def_num = ''
-        self.lb_level = ''
-        self.card_pack = ''
-
-        self.valid = True
-
+        self._reset_card()
         self.offical_cn = offical_cn
         self.offical_cn_card = None
         self.local_image_use = False
         self.local_image_source = ''
 
-    def set_trans_type(self, value: bool):
-        self.offical_cn = value
-
-    def set_card_pass(self, card_pass: str, language: str):
-        self.card_pass = card_pass
-        self.language = language
-
-        self.card_img = Image.new('RGBA', (100, 100), color='white')
+    def _reset_card(self):
+        self.card_img = None
+        self.card_type = '怪兽卡'
+        self.level = 0
+        self.cdb_original = None
         self.card_name = ''
         self.effect_text = ''
         self.lb_text = ''
@@ -112,18 +98,27 @@ class InfoFetcher:
         self.race = ''
         self.attribute = ''
         self.MT_type = '通常'
-        self.link_arrow_status = [False, False, False, False, False, False, False, False]
+        self.link_arrow_status = [False] * len(_ARROW_DIRECTIONS)
         self.atk_num = ''
         self.def_num = ''
         self.lb_level = ''
         self.card_pack = ''
         self.valid = True
 
+    def set_trans_type(self, value: bool):
+        self.offical_cn = value
+
+    def set_card_pass(self, card_pass: str, language: str):
+        self.card_pass = card_pass
+        self.language = language
+
+        self._reset_card()
+        self.card_img = Image.new('RGBA', (100, 100), color='white')
+
         with ThreadPoolExecutor(max_workers=2) as executor:
             futures = [
                 executor.submit(self.update_card_img),
                 executor.submit(self.update_other)]
-
 
             for future in futures:
                 future.result()
@@ -153,314 +148,131 @@ class InfoFetcher:
             if response.status_code == 200:
                 image_data = BytesIO(response.content)
                 self.card_img = Image.open(image_data).convert('RGBA')
-        except RequestException as e:
+        except (RequestException, OSError):
             pass
 
     def update_other(self):
-        # 简体中文先查离线卡库，查到就不联网
         if card_library._apply_local_info(self):
             return
-        url = f'https://ygocdb.com/?search={self.card_pass}'
         try:
-            response = self.session_baige.get(url, timeout=8)
-            if response.status_code != 200:
-                raise Exception('网页访问不成功')
-            s2t_converter = OpenCC('s2t')
-            soup = BeautifulSoup(response.text, 'html.parser')
-            search_res = soup.find('div', class_='col-md-12 text-center')
-            if search_res:
+            page = self._page(self.session_baige, f"https://ygocdb.com/?search={self.card_pass}")
+            row = _matching_card_result(page, self.card_pass)
+            if row is None:
                 self.valid = False
                 return
-            search_card = _matching_card_result(soup, self.card_pass)
-            if search_card is None:
+            details = row.select_one("div.col-md-3.col-xs-12")
+            self._read_types(_type_line(details))
+            japanese = self.language in ("日文", "日文注音")
+            if "中文" in self.language:
+                self._read_chinese(row, details)
+            elif not japanese:
+                self._read_english(row)
+            self._read_japanese(row, pack_only=not japanese)
+        except (RequestException, AttributeError, IndexError, KeyError, ValueError, TypeError):
+            self.valid = False
+
+    @staticmethod
+    def _page(session, url):
+        response = session.get(url, timeout=8)
+        response.raise_for_status()
+        return BeautifulSoup(response.text, "html.parser")
+
+    def _read_types(self, detail):
+        tags_text, separator, values = detail.strip().partition("]")
+        tags = tags_text.removeprefix("[").split("|")
+        self.card_type = tags[0] + "卡"
+        if not separator or self.card_type not in cardinfo.CARD_TYPES:
+            raise ValueError("无法识别卡片类型")
+        if self.card_type != "怪兽卡":
+            self.MT_type = tags[1] if len(tags) > 1 else "通常"
+            return
+        typ = cardinfo.TYPE_MONSTER
+        for tag in tags[1:]:
+            typ |= cardinfo.CALL_WAY_BITS.get(tag, 0) | cardinfo.EXTRA_BITS.get(tag, 0)
+        self.call_way, self.extra1, self.extra2 = cardinfo.monster_options(typ)
+        match = re.fullmatch(
+            r"\s*([^/\s]+)/(\S)\s*\[(?:[★☆]|LINK-)(\d+)]\s*([0-9]+|[?？])/([0-9]+|[?？-])\s*(.*)",
+            values, flags=re.S,
+        )
+        if not match:
+            raise ValueError("无法识别怪兽资料")
+        race, self.attribute, level, self.atk_num, self.def_num, detail = match.groups()
+        self.race = race + "族"
+        self.level = int(level)
+        if self.call_way == "连接":
+            self.link_arrow_status = [arrow in detail for arrow in _ARROW_DIRECTIONS]
+            if sum(self.link_arrow_status) != self.level:
+                raise ValueError("连接箭头与连接值不符")
+        if self.extra1 == "灵摆":
+            self.lb_level = detail.split("/")[0].strip()
+            if not self.lb_level.isdigit():
+                raise ValueError("无法识别灵摆刻度")
+
+    def _official_text(self):
+        if self.offical_cn_card is None:
+            with open(rpath("mold/secret.key"), "rb") as key_file:
+                cipher = Fernet(key_file.read())
+            url = "https://gitee.com/scutlzl/game-king-card-maker/raw/master/data/card_dict.pkl"
+            response = self.session_offcial_cn.get(url, timeout=8)
+            response.raise_for_status()
+            self.offical_cn_card = pickle.loads(cipher.decrypt(response.content))
+        return self.offical_cn_card.get(self.card_pass)
+
+    def _read_chinese(self, row, details):
+        name = row.select_one("div.names h2 span").text
+        sections = [_section(hr.next_siblings) for hr in details.find_all("hr")]
+        effect = sections[-1] if sections else ""
+        pendulum = sections[0] if len(sections) > 1 else ""
+        try:
+            official = self._official_text() if self.offical_cn else None
+        except (OSError, ValueError, InvalidToken, pickle.UnpicklingError, EOFError):
+            official = None
+        if official:
+            name, effect, pendulum = official[:3]
+        simplified = self.language == "简体中文"
+        if simplified:
+            name = name.replace("·", "・")
+        converter = OpenCC("t2s" if simplified else "s2t")
+        texts = [converter.convert(value) for value in (name, effect, pendulum)]
+        if official:
+            texts = [transform_mark(value) for value in texts]
+        self.card_name, self.effect_text, self.lb_text = texts
+
+    def _read_japanese(self, row, *, pack_only):
+        link = row.select_one("div.btn-group a[href]")
+        if not link:
+            if not pack_only:
                 self.valid = False
-                return
-            info_text = search_card.find('div', class_='col-md-3 col-xs-12').text
-            info_text_list = split_detail_text(info_text)
-            detail_text, effect_text, lb_text = ('', '', '')
-            detail_text = info_text_list[1]
-            sc_card_name = search_card.find('div', class_='col-md-6 col-xs-8 names').find('h2').find('span').text
-            if len(info_text_list) == 3:
-                hr_tag = search_card.find('div', class_='col-md-3 col-xs-12').find('hr')
-                text_after_hr = ''
-                if hr_tag:
-                    for sibling in hr_tag.next_siblings:
-                        if sibling.name == 'br':
-                            text_after_hr += '&'
-                        elif isinstance(sibling, str):
-                            text_after_hr += sibling
-                effect_text = execute_return(text_after_hr.strip())
-            elif len(info_text_list) == 4:
-                hr_tag0 = search_card.find('div', class_='col-md-3 col-xs-12').find_all('hr')[0]
-                hr_tag1 = search_card.find('div', class_='col-md-3 col-xs-12').find_all('hr')[1]
-                result = ['', '']
-                first_part = ''
-                for sibling in hr_tag0.next_siblings:
-                    if sibling == hr_tag1:
-                        break
-                    if sibling.name == 'br':
-                        first_part += '&'
-                    elif isinstance(sibling, str):
-                        first_part += sibling
-                result[0] = first_part.strip()
-                second_part = ''
-                for sibling in hr_tag1.next_siblings:
-                    if sibling.name == 'br':
-                        second_part += '&'
-                    elif isinstance(sibling, str):
-                        second_part += sibling
-                result[1] = second_part.strip()
-                lb_text = execute_return(result[0])
-                effect_text = execute_return(result[1])
-            detail_text_list = detail_text.split()
-            detail_info = detail_text_list[0][1:-1]
-            detail_info_list = detail_info.split('|')
-            card_type = detail_info_list[0]
-            self.card_type = card_type + '卡'
-            if self.card_type == '怪兽卡':
-                info_list = detail_info_list[1:]
-                for info in info_list:
-                    if not info == '效果':
-                        if info in ('通常', '融合', '仪式', '同调', '超量', '连接', '衍生物'):
-                            self.call_way = info
-                        elif info == '灵摆':
-                            if self.extra1 == '':
-                                self.extra1 = '灵摆'
-                            else:
-                                self.extra2, self.extra1 = self.extra1, info
-                        elif self.extra1 == '':
-                            self.extra1 = info
-                        else:
-                            self.extra2 = info
-                if self.call_way == '':
-                    self.call_way = '效果'
-                if '效果' not in info_list and '通常' not in info_list:
-                    if self.extra1 == '':
-                        self.extra1 = '通常'
-                    else:
-                        self.extra2 = '通常'
-                race_attr_level = detail_text_list[1]
-                split_res = race_attr_level.split('/')
-                race_text = split_res[0]
-                self.race = race_text + '族'
-                self.attribute = split_res[1][0]
-                if self.call_way == '连接':
-                    atk_def_str = detail_text_list[2]
-                    split_res = atk_def_str.split('/')
-                    self.atk_num, self.def_num = split_res[0], split_res[1]
-                    arrow_str = detail_text_list[3][1:]
-                    for i in range(0, len(arrow_str), 3):
-                        arrow = arrow_str[i]
-                        if arrow == '↖':
-                            self.link_arrow_status[0] = True
-                        elif arrow == '↑':
-                            self.link_arrow_status[1] = True
-                        elif arrow == '↗':
-                            self.link_arrow_status[2] = True
-                        elif arrow == '←':
-                            self.link_arrow_status[3] = True
-                        elif arrow == '→':
-                            self.link_arrow_status[4] = True
-                        elif arrow == '↙':
-                            self.link_arrow_status[5] = True
-                        elif arrow == '↓':
-                            self.link_arrow_status[6] = True
-                        elif arrow == '↘':
-                            self.link_arrow_status[7] = True
-                else:
-                    level_str = split_res[1][3:-1]
-                    self.level = int(level_str)
-                    atk_def_str = detail_text_list[2]
-                    split_res = atk_def_str.split('/')
-                    self.atk_num, self.def_num = split_res[0], split_res[1]
-                    if self.extra1 == '灵摆':
-                        if len(detail_text_list) == 3:
-                            self.lb_level = '0'
-                        else:
-                            self.lb_level = detail_text_list[3].split('/')[0]
-            else:
-                if len(detail_info_list) == 1:
-                    self.MT_type = '通常'
-                else:
-                    self.MT_type = detail_info_list[1]
-                pass
-            if self.offical_cn and '中文' in self.language:
-                if self.offical_cn_card is None:
-                    with open(rpath('mold/secret.key'), 'rb') as key_file:
-                        key = key_file.read()
-                    cipher = Fernet(key)
-                    url = 'https://gitee.com/scutlzl/game-king-card-maker/raw/master/data/card_dict.pkl'
-                    response = self.session_offcial_cn.get(url, timeout=8)
-                    encrypted_data = response.content
-                    decrypted_data = cipher.decrypt(encrypted_data)
-                    self.offical_cn_card = pickle.loads(decrypted_data)
-                if self.card_pass in self.offical_cn_card:
-                    sc_card_name = self.offical_cn_card[self.card_pass][0]
-                    effect_text = self.offical_cn_card[self.card_pass][1]
-                    lb_text = self.offical_cn_card[self.card_pass][2]
-                pass
-            target_a = search_card.find('div', class_='btn-group').find('a')
-            jp_url = target_a['href'] if target_a else ''
-            try:
-                jp_res = self.session_jp.get(jp_url, timeout=8)
-                if jp_res.status_code != 200:
-                    raise Exception('网页访问不成功')
-            except Exception:
-                pass
-            jp_soup = BeautifulSoup(jp_res.text, 'html.parser')
-            self.card_pack = jp_soup.find('div', class_='card_number').text.strip()
-            if self.language == '简体中文':
-                s2t_converter = OpenCC('t2s')
-                self.card_name = s2t_converter.convert(
-sc_card_name.replace(
-'·', '・'))
-                self.effect_text = s2t_converter.convert(effect_text)
-                self.lb_text = s2t_converter.convert(
-lb_text)
-                if self.offical_cn and self.card_pass in self.offical_cn_card:
-                    self.card_name = transform_mark(self.card_name)
-                    self.effect_text = transform_mark(self.effect_text)
-                    self.lb_text = transform_mark(self.lb_text)
-                return
-            if self.language == '繁体中文' or self.language == '繁体中文2':
-                self.card_name = s2t_converter.convert(sc_card_name)
-                self.effect_text = s2t_converter.convert(effect_text)
-                self.lb_text = s2t_converter.convert(lb_text)
-                if self.offical_cn and self.card_pass in self.offical_cn_card:
-                    self.card_name = transform_mark(self.card_name)
-                    self.effect_text = transform_mark(self.effect_text)
-                    self.lb_text = transform_mark(self.lb_text)
-            else:
-                if self.language == '日文' or self.language == '日文注音':
-                    try:
-                        h1_tag = jp_soup.find('div', id='cardname').find('h1')
-                        jp_cardname = ''.join([str(content).strip() for content in h1_tag.contents if isinstance(content, str)])
-                        self.card_name = jp_cardname
-                        cardtext_list = jp_soup.find_all('div', class_='CardText')
-                        effect_index = 0
-                        if len(cardtext_list) == 3:
-                            effect_index = 1
-                        else:
-                            effect_index = 2
-                            item_box_text = cardtext_list[1].find('div', class_='item_box_text')
-                            result = ''
-                            for element in item_box_text.descendants:
-                                if element.name == 'br':
-                                    result += '&'
-                                elif isinstance(element, str):
-                                    result += element
-                            self.lb_text = execute_return(result.strip())
-                        item_box_text = cardtext_list[effect_index].find('div', class_='item_box_text')
-                        text_title = item_box_text.find('div', class_='text_title')
-                        if text_title:
-                            text_title.extract()
-                        result = ''
-                        for element in item_box_text.descendants:
-                            if element.name == 'br':
-                                result += '&'
-                            elif isinstance(element, str):
-                                result += element
-                        self.effect_text = execute_return(result.strip())
-                        return
-                        a_tags = soup.select('ul.dropdown-menu.btn-db-dropdown-menu li a')
-                        en_url = ''
-                        for a in a_tags:
-                            if a.get_text(strip=True) == '英文':
-                                en_url = a.get('href', '')
-                                break
-                        try:
-                            en_res = self.session_en.get(en_url, timeout=8)
-                            if en_res.status_code != 200:
-                                raise Exception('网页访问不成功')
-                            en_soup = BeautifulSoup(en_res.text, 'html.parser')
-                            div = en_soup.find('div', id='cardname')
-                            h1_tag = div.find('h1') if div else None
-                            self.card_name = h1_tag.get_text(strip=True) if h1_tag else ''
-                            text_divs = en_soup.find_all('div', class_='item_box_text')
-                            if self.extra1 == '灵摆' and len(text_divs) >= 2:
-                                texts = [t.strip() for t in text_divs[0].find_all(string=True, recursive=False) if t.strip()]
-                                self.lb_text = ' '.join(texts)
-                                texts = [t.strip() for t in text_divs[1].find_all(string=True, recursive=False) if t.strip()]
-                                self.effect_text = ' '.join(texts)
-                            else:
-                                texts = [t.strip() for t in text_divs[0].find_all(string=True, recursive=False) if t.strip()]
-                                self.effect_text = ' '.join(texts)
-                            return
-                            return
-                            return
-                            return
-                            return
-                            return
-                        except Exception:
-                            pass
-                    except Exception:
-                        pass
-                        return
-                a_tags = soup.select('ul.dropdown-menu.btn-db-dropdown-menu li a')
-                en_url = ''
-                for a in a_tags:
-                    if a.get_text(strip=True) == '英文':
-                        en_url = a.get('href', '')
-                        break
-                try:
-                    en_res = self.session_en.get(en_url, timeout=8)
-                    if en_res.status_code != 200:
-                        raise Exception('网页访问不成功')
-                    en_soup = BeautifulSoup(en_res.text, 'html.parser')
-                    div = en_soup.find('div', id='cardname')
-                    h1_tag = div.find('h1') if div else None
-                    self.card_name = h1_tag.get_text(strip=True) if h1_tag else ''
-                    text_divs = en_soup.find_all('div', class_='item_box_text')
-                    if self.extra1 == '灵摆' and len(text_divs) >= 2:
-                        texts = [t.strip() for t in text_divs[0].find_all(string=True, recursive=False) if t.strip()]
-                        self.lb_text = ' '.join(texts)
-                        texts = [t.strip() for t in text_divs[1].find_all(string=True, recursive=False) if t.strip()]
-                        self.effect_text = ' '.join(texts)
-                    else:
-                        texts = [t.strip() for t in text_divs[0].find_all(string=True, recursive=False) if t.strip()]
-                        self.effect_text = ' '.join(texts)
-                    return
-                    return
-                    return
-                    return
-                    return
-                except Exception:
-                    pass
-        except RequestException as e:
-            pass
-        except Exception:
-            pass
+            return
+        try:
+            page = self._page(self.session_jp, link["href"])
+        except RequestException:
+            if not pack_only:
+                self.valid = False
+            return
+        pack = page.select_one("div.card_number")
+        self.card_pack = pack.get_text(strip=True) if pack else ""
+        if pack_only:
+            return
+        self._read_official_page(page)
 
+    def _read_english(self, row):
+        links = row.select("ul.dropdown-menu.btn-db-dropdown-menu li a")
+        url = next((a.get("href") for a in links if a.get_text(strip=True) == "英文"), None)
+        if not url:
+            self.valid = False
+            return
+        self._read_official_page(self._page(self.session_en, url))
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    pass
+    def _read_official_page(self, page):
+        heading = page.select_one(".cardname h1, #cardname h1")
+        # 日文标题前还有一行假名注音。
+        self.card_name = list(heading.stripped_strings)[-1]
+        boxes = page.select("div.item_box_text")
+        if self.extra1 == "灵摆":
+            self.lb_text = _section(boxes[0].children)
+            boxes = boxes[1:]
+        self.effect_text = _section(boxes[0].children)
 
 
 class CardNameFetcher:
@@ -500,7 +312,7 @@ class CardNameFetcher:
         try:
             response = self.session.get(url, timeout=8)
             if response.status_code != 200:
-                raise Exception('网页访问不成功')
+                return
 
             soup = BeautifulSoup(response.text, 'html.parser')
             div_container = soup.find('main').find('div', class_='container')
@@ -529,32 +341,14 @@ class CardNameFetcher:
                 if card_name_h2:
                     card_name = card_name_h2.find('span').text
 
-                card_code = ''
-                end_h3 = mid_div.find_all('h3')[-1].find('span')
-
-                if end_h3:
-                    card_code = end_h3.text
-
-                right_div = res.find('div', class_='col-md-3 col-xs-12')
-                strong_tag = right_div.find('strong', class_='name')
-                detail = ''
-                if strong_tag:
-                    text_after_strong = []
-                    for sibling in strong_tag.next_siblings:
-                        if sibling.name == 'hr':
-                            break
-                        if isinstance(sibling, str):
-                            text_after_strong.append(sibling.strip())
-
-                    detail = ' '.join(text_after_strong)
+                card_code = _result_code(res)
+                details = res.select_one("div.col-md-3.col-xs-12")
+                detail = " ".join(_type_line(details).split()) if details else ""
                 self.name_list[i] = card_name
                 self.code_list[i] = card_code
                 self.detail_list[i] = detail
-                pass
-        except Exception:
-            pass
-        pass
-    pass
+        except (RequestException, AttributeError, IndexError, ValueError):
+            self.info_len = 0
 
 
 class RDFetcher:
@@ -586,7 +380,7 @@ class RDFetcher:
             if response.status_code == 200:
                 image_data = BytesIO(response.content)
                 self.card_img = Image.open(image_data).convert('RGBA')
-        except RequestException as e:
+        except RequestException:
             pass
 
     def fetch_text_info(self):

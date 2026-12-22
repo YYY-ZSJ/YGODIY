@@ -2,8 +2,8 @@
 
 import json
 
-from PyQt5.QtCore import pyqtSignal
-from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget
+from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget
 
 from .appearance import apply_control_fonts, apply_font
 
@@ -38,6 +38,30 @@ def blocked_detail(result):
     return "\n".join(detail)
 
 
+def _detail(result):
+    text = blocked_detail(result) or "、".join(result.get("errors", [])[:2])
+    facts = result.get("effect_proof", {}).get("items", [])
+    for item in facts:
+        if not item["met"]:
+            value = f'，实际 {item["observed"]}' if "observed" in item else ""
+            text += f'\n缺少证据或不符 · {item["label"]}{value}'
+    return text.strip()
+
+
+def _requirement(row):
+    title = f'{row.get("card_label", "")} 效果{row["effect"]} · {row["label"]} · {row["status"]}'
+    missing = "卡片、脚本或情景已变动，请重测" if row["status"] == "过期" else "、".join(row.get("missing", ()))
+    return title.strip() + (" · " + missing if missing else "")
+
+
+def _label(text):
+    label = QLabel(text)
+    label.setTextFormat(Qt.PlainText)
+    label.setWordWrap(True)
+    label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+    return label
+
+
 class TestReports(QWidget):
     inspect_requested = pyqtSignal(str)
 
@@ -57,26 +81,43 @@ class TestReports(QWidget):
             item = self.root.takeAt(0)
             item.widget().hide()
             item.widget().deleteLater()
-        latest = {r["scenario_id"]: r for r in reports}
+        latest = {(r.get("card_uid"), r["scenario_id"]): r for r in reports}
+        cards = {c["card_uid"]: c for c in (evidence or {}).get("cards", [])}
         if reports:
-            self.root.addWidget(QLabel("本次测试记录；当前是否过期可在下方查看。"))
-        for report in latest.values():
+            self.root.addWidget(_label("本次断言记录 · 效果是否达到要求见逐卡验收"))
+        for (uid, _), report in latest.items():
             state = report["status"]
-            label = QLabel("\n".join(filter(None, (report["name"] + " · " + state, blocked_detail(report)))))
-            label.setWordWrap(True)
-            label.setStyleSheet("color:%s;" % ("#327657" if state == "通过" else "#a34a4a"))
+            title = cards.get(uid, {}).get("card_label") or report.get("card_label") or uid
+            label = _label("\n".join(filter(None, [
+                " · ".join(filter(None, [title, report["name"], "断言通过" if state == "通过" else state])),
+                "依据 · " + report.get("basis", ""), _detail(report)])))
+            if state != "通过":
+                label.setStyleSheet("color:#b05b34")
             self.root.addWidget(label)
-            basis = QLabel("原文：" + report.get("basis", ""))
-            basis.setWordWrap(True)
-            self.root.addWidget(basis)
         if evidence:
-            missing = ["效果%d %s（%s）" % (r["effect"], r["label"], r["status"]) for r in evidence.get("requirements", []) if r["status"] != "通过"]
-            missing.extend(r["name"] + "（" + r["status"] + "）" for r in evidence.get("unverified_scenarios", []))
-            label = QLabel("未验证：" + "；".join(missing) if missing else "最低清单已通过；未列出的边界仍未验证。")
-            label.setWordWrap(True)
-            self.root.addWidget(label)
-        for uid in dict.fromkeys(r.get("card_uid") for r in reports if r.get("card_uid")):
-            button = QPushButton("查看卡片当前测试与未验证项")
+            summary = "最低清单已通过，未列出的边界仍需复核" if evidence.get("verified") else "验收未完成"
+            self.root.addWidget(_label(f'{summary} · {evidence.get("passed", 0)} / {evidence.get("total", 0)}'))
+            if evidence.get("total"):
+                meter = QProgressBar()
+                meter.setRange(0, evidence["total"])
+                meter.setValue(evidence["passed"])
+                meter.setAccessibleName("已验证要求")
+                meter.setTextVisible(False)
+                meter.setFixedHeight(7)
+                color = "#279672" if evidence.get("verified") else "#ce8b37"
+                meter.setStyleSheet("QProgressBar{background:#e7edf4;border:0;border-radius:3px}"
+                                    "QProgressBar::chunk{background:%s;border-radius:3px}" % color)
+                self.root.addWidget(meter)
+            for item in cards.values():
+                self.root.addWidget(_label(f'{item["card_label"]} · {item["passed"]} / {item["total"]}   {item.get("notice", "")}'))
+            missing = [_requirement(r) for r in evidence.get("requirements", []) if r["status"] != "通过"]
+            missing.extend(f'{r.get("card_label", "")} {r["name"]}（{r["status"]}）' for r in evidence.get("unverified_scenarios", []))
+            if missing:
+                self.root.addWidget(_label("\n".join(missing)))
+        for uid in dict.fromkeys([*cards, *(r.get("card_uid") for r in reports if r.get("card_uid"))]):
+            title = cards.get(uid, {}).get("card_label", uid)
+            button = QPushButton("查看当前测试 · " + (title[:9] + "…" if len(title) > 10 else title))
+            button.setToolTip(title + " · " + uid)
             button.clicked.connect(lambda _, target=uid: self.inspect_requested.emit(target))
             self.root.addWidget(button)
         apply_control_fonts(self)
@@ -85,7 +126,7 @@ class TestReports(QWidget):
 class TestDialog(QDialog):
     def __init__(self, document, pending=False, parent=None):
         super().__init__(parent)
-        from sandbox.test_data import coverage, revision, scenario_revision, suite
+        from sandbox.test_data import coverage, suite
         self.setWindowTitle("候选测试 · 尚未应用" if pending else "卡片测试结果")
         self.resize(680, 580)
         apply_font(self)
@@ -95,22 +136,23 @@ class TestDialog(QDialog):
         body = QVBoxLayout(content)
         tests = suite(document)
         needs = coverage(document, tests)
-        summary = QLabel("最低反向清单：%d / %d 已验证。其余均未验证；此清单不保证覆盖所有规则。" % (needs["passed"], needs["total"]))
+        name = (document.get("data") or {}).get("name") or document.get("title") or "未命名卡片"
+        summary = _label(f'{name} · 已验证 {needs["passed"]} / {needs["total"]} 项。未列出的规则请人工复核。')
         summary.setWordWrap(True)
         body.addWidget(summary)
         for item in needs["requirements"]:
-            label = QLabel("效果%d · %s · %s" % (item["effect"], item["label"], item["status"]))
+            label = _label(_requirement(item))
             body.addWidget(label)
         latest = {r["scenario_id"]: r for r in tests["results"]}
         for scene in tests["scenarios"]:
             result = latest.get(scene["id"], {})
-            stale = bool(result) and (result.get("revision") != revision(document) or result.get("scenario_revision") != scenario_revision(scene, document))
+            stale = any(s["id"] == scene["id"] and s["status"] == "过期" for s in needs["unverified_scenarios"])
             status = "过期，请重测" if stale else result.get("status", "未验证")
             official = "、".join(dict.fromkeys((result.get("official_fixtures") or {}).values()))
             companions = "、".join(dict.fromkeys((result.get("pack_fixtures") or {}).values()))
-            label = QLabel("\n".join(filter(None, (scene["name"] + " · " + status, "原文：" + scene["basis"],
+            label = _label("\n".join(filter(None, (scene["name"] + " · 断言" + status, "原文：" + scene["basis"],
                                                  "官方陪测卡：" + official if official else "",
-                                                 "同包陪测卡：" + companions if companions else "", blocked_detail(result)))))
+                                                 "同包陪测卡：" + companions if companions else "", _detail(result)))))
             label.setWordWrap(True)
             body.addWidget(label)
             button = QToolButton()

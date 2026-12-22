@@ -4,9 +4,10 @@ import os
 import time
 from dataclasses import dataclass, field
 
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QFileDialog, QMessageBox
 
-from sandbox.test_data import coverage
+from sandbox.test_data import coverage, digest, revision
 
 CONFIRM_TIMEOUT = 3600
 EXPORT_TIMEOUT = 900
@@ -20,6 +21,7 @@ class PendingAction:
     lines: list
     target: object
     unverified: list = field(default_factory=list)
+    version: str = ""
 
 
 class RiskyActions:
@@ -45,22 +47,44 @@ class RiskyActions:
                  "删除后不能撤销。"]
         return PendingAction("delete_pack", "删除卡包", lines, pack_id)
 
+    def _live(self, pack):
+        current = self.project.manager._current_tab()
+        return dict(pack, tabs=[dict(tab, data=self.project.data(tab)) if tab is current else tab for tab in pack["tabs"]])
+
+    @staticmethod
+    def _version(pack):
+        def card(tab):
+            diy = tab.get("diy") or {}
+            return revision(tab), diy.get("category"), diy.get("strings"), diy.get("tests")
+        return digest([pack.get("title"), [card(t) for t in pack["tabs"]]])
+
     def unverified(self, pack):
+        from ..pack_cards import with_inputs
         rows = []
-        for tab in pack.get("tabs", []):
-            document = dict(tab, data=self.project.data(tab))
-            if ((document.get("diy") or {}).get("blocks") or {}).get("effects"):
-                from ..pack_cards import with_inputs
-                proof = coverage(with_inputs(document, pack))
+        for tab in pack["tabs"]:
+            diy = tab.get("diy") or {}
+            data = tab.get("data") or {}
+            if (diy.get("script") or diy.get("effect") or (diy.get("blocks") or {}).get("effects")
+                    or diy.get("design_text") or diy.get("tests") or (data.get("card_type") in (1, 2) and data.get("effect_text"))):
+                proof = coverage(with_inputs(tab, pack))
                 if not proof["verified"]:
-                    rows.append("%s：测试通过 %d/%d 项" % (tab.get("title", ""), proof["passed"], proof["total"]))
+                    rows.append("%s：验收通过 %d/%d 项" % (tab.get("title", ""), proof["passed"], proof["total"]))
         return rows
+
+    def _export_request(self, kind, title, pack_id, lines):
+        pack = self._live(self.project.pack(pack_id))
+        members = {tab.get("_card_uid") for tab in pack["tabs"]}
+        for plan in self.operations.changes.plans.values():
+            if plan.state == "pending" and (any(plan.has_changes(uid) for uid in members) or
+                                             any(c.get("pack_id") == pack_id for c in plan.creations)):
+                lines.append("本包仍有待应用候选。本次只使用已应用的卡片和测试结果，未应用的修改和新卡不会包含在内。")
+                break
+        return PendingAction(kind, title, lines, pack_id, self.unverified(pack), self._version(pack))
 
     def export_pack(self, pack_id):
         pack = self.project.pack(pack_id)
-        rows = self.unverified(pack)
-        return PendingAction("export_pack", "导出卡包", ["卡包：%s（%d 张卡）" % (pack.get("title", ""), len(pack.get("tabs", []))),
-                                                     "下一步由你选择保存位置。"], pack_id, rows)
+        return self._export_request("export_pack", "导出卡包", pack_id, ["卡包：%s（%d 张卡）" % (pack.get("title", ""), len(pack.get("tabs", []))),
+                                                     "下一步由你选择保存位置。"])
 
     def install_pack(self, pack_id):
         from ygopack import build, mdpro3
@@ -72,7 +96,7 @@ class RiskyActions:
         lines = ["卡包：%s（%d 张卡）" % (pack.get("title", ""), len(pack.get("tabs", []))), "安装到：%s" % path]
         if os.path.exists(path):
             lines.append("这个文件已经存在，会被覆盖。")
-        return PendingAction("install_pack", "安装到 MDPro3", lines, pack_id, self.unverified(pack))
+        return self._export_request("install_pack", "安装到 MDPro3", pack_id, lines)
 
     def delete(self, action):
         manager = self.project.manager
@@ -99,7 +123,9 @@ class RiskyActions:
         if action.kind == "delete_card":
             self.operations._find(action.target)
         else:
-            self.project.pack(action.target)
+            pack = self.project.pack(action.target)
+            if action.version and self._version(self._live(pack)) != action.version:
+                raise ValueError("确认期间卡包或测试已变动，请重新核对后再操作。")
 
 
 class RiskyController:
@@ -113,6 +139,7 @@ class RiskyController:
     def ask(self, action, extra=None):
         box = QMessageBox(self.controller.panel)
         box.setWindowTitle("确认：" + action.title)
+        box.setTextFormat(Qt.PlainText)
         box.setText("AI 请求%s。\n\n%s" % (action.title, "\n".join(action.lines)))
         rows = list(extra or action.unverified)
         if rows:
@@ -153,6 +180,14 @@ class RiskyController:
         return None
 
     def _run(self, request, action, save_to, marks):
+        try:
+            if self._stopped(request):
+                raise ValueError("请求已停止，操作没有执行。")
+            self.actions.still_valid(action)
+        except ValueError as error:
+            self.controller._operation_done(request, {"ok": False, "error": str(error)})
+            request["ready"].set()
+            return
         pack = self.actions.project.pack(action.target)
         request["expires_at"] = time.monotonic() + EXPORT_TIMEOUT
         def finished(ok, lines, summary, verify_failed):

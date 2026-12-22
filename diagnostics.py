@@ -1,7 +1,4 @@
-"""环境变量开启的诊断输出（性能、RD 卡面 / 控件）。
-
-由补丁分片 p09、p10、p15 整理而来。
-"""
+"""启动后按需导出性能数据、RD 卡面和控件状态。"""
 
 import json
 import os
@@ -9,7 +6,7 @@ import sys
 import time
 import traceback
 
-from PyQt5.QtCore import QPoint, Qt
+from PyQt5.QtCore import QPoint, Qt, QTimer
 from PyQt5.QtGui import QPainter, QPixmap
 from PyQt5.QtWidgets import QApplication
 
@@ -22,14 +19,46 @@ from common import (
     _tab_log,
     _toggle_checked,
 )
+from editors.tab_storage import _card_tabs_state_path
+from rd_frame import _set_rd_only_editor_controls, _switch_to_rd_frame_only, _sync_rd_frame_from_otcg
+from runtime_paths import app_dir
+
+_STARTUP_SETTLE_MS = 2500
+
+
+def schedule(window):
+    """仅在启动画面关闭后安排一次，避免启动阶段处理 Qt 事件时提前触发退出。"""
+    performance = os.environ.get("YGODIY_PERFORMANCE_DIAGNOSTIC")
+    preview = os.environ.get("YGODIY_RD_DIAGNOSTIC")
+    controls = os.environ.get("YGODIY_RD_CONTROL_DIAGNOSTIC")
+    if not controls and "--rd-control-diagnostic" in sys.argv:
+        controls = os.path.join(app_dir(), "logs", "rd-control-diagnostic.json")
+    if not (performance or preview or controls):
+        return
+
+    def export():
+        try:
+            for path in (performance, preview, controls):
+                if path:
+                    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+            if performance:
+                _export_performance_diagnostic(window, window.otcg_widget, performance)
+            if preview:
+                _export_rd_diagnostic(window, preview)
+            if controls:
+                _export_rd_control_diagnostic(window, controls)
+        except Exception:
+            _tab_log("写入诊断结果失败:\n" + traceback.format_exc())
+        finally:
+            QApplication.instance().quit()
+
+    QTimer.singleShot(_STARTUP_SETTLE_MS, export)
 
 
 def _export_performance_diagnostic(app, editor, output_path):
     try:
         results = {
-            "input_debounce_count": len(
-                getattr(editor, "_input_debounce_timers", ()) or ()
-            ),
+            "input_debounce_count": len(editor.changes.timers),
             "ignored_stale_fetches": int(
                 getattr(editor, "_ignored_stale_fetches", 0)
             ),
@@ -71,7 +100,7 @@ def _export_performance_diagnostic(app, editor, output_path):
 
             def profiler(frame, event, arg):
                 filename = str(frame.f_code.co_filename)
-                if "OTCG_widget" not in filename and "customComponents" not in filename:
+                if not any(part in filename for part in ("OTCG_widget", "customComponents", "editors/", "editors\\\\")):
                     return
                 frame_id = id(frame)
                 if event == "call":
@@ -153,13 +182,10 @@ def _export_performance_diagnostic(app, editor, output_path):
                     3,
                 )
 
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
         with open(output_path, "w", encoding="utf-8") as output:
             json.dump(results, output, ensure_ascii=False, indent=2)
     except Exception:
         _tab_log("导出性能诊断失败:\n" + traceback.format_exc())
-    finally:
-        _safe_call(getattr(QApplication.instance(), "quit", None))
 
 
 def _export_rd_diagnostic(app, output_path):
@@ -353,10 +379,3 @@ def _export_rd_control_diagnostic(app, output_path):
             json.dump(data, output, ensure_ascii=False, indent=2)
     except Exception:
         _tab_log("导出RD控件诊断失败:\n" + traceback.format_exc())
-    finally:
-        _safe_call(getattr(QApplication.instance(), "quit", None))
-
-
-# 子系统之间互相引用：放在模块末尾导入（此时本模块的定义都已就绪），循环导入也能成立。
-from card_tabs import _card_tabs_state_path
-from rd_frame import _set_rd_only_editor_controls, _switch_to_rd_frame_only, _sync_rd_frame_from_otcg

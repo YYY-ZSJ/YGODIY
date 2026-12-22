@@ -2,18 +2,25 @@
 
 import copy
 
-from .scenario import Runner, ScenarioError, STABLE, IDLE_LISTS
+from .scenario import Runner, ScenarioError, STABLE
+
+
+def _choice(value, ref):
+    if not isinstance(value, dict):
+        return ref(value)
+    return dict(value, code=ref(value["ref"]))
 
 
 def expand_intents(intents, ref):
     actions = []
     for source in intents:
         intent = copy.deepcopy(source)
-        for key in ("card", "by", "target"):
+        for key in ("card", "by"):
             if key in intent:
                 intent[key] = ref(intent[key])
-        intent["choose"] = [dict(c, code=ref(c["ref"])) if isinstance(c, dict) else ref(c)
-                            for c in intent.get("choose", [])]
+        if "target" in intent:
+            intent["target"] = _choice(intent["target"], ref)
+        intent["choose"] = [_choice(c, ref) for c in intent.get("choose", [])]
         if intent["do"] != "flip":
             intent["do"] = "decline" if intent.get("decline") else intent["do"]
             actions.append(intent)
@@ -21,16 +28,17 @@ def expand_intents(intents, ref):
         card, player, method = intent["card"], intent.get("player", 0), intent["method"]
         policy = dict(intent, do="activate")
         trigger = {"_trigger": policy}
+        target = dict(code=card, seq=intent["seq"]) if "seq" in intent else card
         if method == "summon":
-            actions.append(dict(do="reposition", card=card, player=player, **trigger))
+            actions.append(dict(do="reposition", card=card, player=player, seq=intent.get("seq"), **trigger))
         elif method == "effect":
-            actions.append(dict(do="activate", card=intent["by"], player=player, choose=[card], **trigger))
+            actions.append(dict(do="activate", card=intent["by"], player=player, choose=[target], **trigger))
         elif method == "battle":
             attacker = 1 - player
             if attacker == 1:
                 actions.append({"do": "end_turn", "player": 0})
             actions.extend([{"do": "battle", "player": attacker},
-                            dict(do="attack", player=attacker, card=intent["by"], target=card, **trigger)])
+                            dict(do="attack", player=attacker, card=intent["by"], target=target, **trigger)])
         else:
             raise ValueError("flip.method须为summon/battle/effect。")
     return actions
@@ -40,9 +48,10 @@ class IntentRunner(Runner):
     def __init__(self, core, scene):
         super().__init__(core, scene)
         self.intent, self.trigger = {}, None
-        self.choices, self.opportunities = [], set()
+        self.choices, self.opportunities = [], []
         self.check_results, self.questions = [], []
-        self.executed_intents, self.declined = [], []
+        self.executed_intents, self.declined = [], set()
+        self.initial_field = None
         self.last_request = None
 
     def take(self):
@@ -53,34 +62,61 @@ class IntentRunner(Runner):
         self.executed_intents.append({k: v for k, v in action.items() if not k.startswith("_")})
         return action
 
-    @staticmethod
-    def effect_number(entry):
+    def effect_number(self, entry):
         desc, code = entry.get("description", entry.get("desc", 0)), entry.get("code", 0)
-        return (desc & 15) + 1 if desc and desc >> 4 == code else None
+        numbers = self.core.effect_numbers.get(code, {})
+        if not desc or desc >> 4 != code:
+            # 诱发询问可能只带引擎通用提示。仅有一个可识别编号时可以唯一对应。
+            if entry.get("type") == "select_effectyn" and len(set(numbers.values())) == 1:
+                return next(iter(numbers.values()))
+            return numbers.get(None) if "desc" in entry or "description" in entry else None
+        slot = desc & 15
+        return numbers.get(slot, numbers.get(None, slot + 1))
 
-    def find(self, entries, action, key="card"):
-        hits = [i for i, entry in enumerate(entries) if self.matches(entry, {
-            "code": action.get(key), **({"in": action["from"]} if "from" in action else {})})]
+    def candidates(self, entries, action, key="card"):
+        hits = super().candidates(entries, action, key)
         if "effect" in action:
             exact = [i for i in hits if self.effect_number(entries[i]) == action["effect"]]
-            if exact:
-                return exact[0]
-            if any(self.effect_number(entries[i]) is not None for i in hits):
-                return None
+            if exact or any(self.effect_number(entries[i]) is not None for i in hits):
+                return exact
+        return hits
+
+    def find(self, entries, action, key="card"):
+        hits = self.candidates(entries, action, key)
         if len(hits) > 1:
-            raise ScenarioError("同一张卡有多个可用效果，请在意图中明确effect编号。")
+            # 同名卡的不同实体按引擎顺序选第一张，也可用 from 和 seq 精确定位。
+            options = {(entries[i].get("desc"), entries[i].get("flag")) for i in hits}
+            if len(options) > 1:
+                raise ScenarioError("有多个可用效果，请指定 effect 编号，或用 from 和 seq 选择卡片。")
+            entry = entries[hits[0]]
+            # 连锁内多次发生相同事件时，同一实体的同一效果可以重复出现在候选中。
+            if "desc" in entry and not entry["desc"]:
+                positions = {(entries[i]["controller"], entries[i]["location"], entries[i]["sequence"]) for i in hits}
+                if len(positions) < len(hits):
+                    raise ScenarioError("同一实体有多个无提示的发动机会，请为手写效果设置不同的 SetDescription。")
+            self.say("→ 同卡号有多个候选，按引擎顺序选择区域 %s 的第 %d 格" % (
+                entry["location"], entry["sequence"] + 1))
         return hits[0] if hits else None
 
+    def _decline(self, entry):
+        self.declined.add((entry["code"], self.effect_number(entry)))
+
     def finished(self, request):
+        if self.initial_field is None and request["type"] in STABLE:
+            self.initial_field = {(p, card["location"], card["sequence"]): card
+                                  for p in (0, 1) for zone in ("mzone", "szone")
+                                  for card in self.duel.query(p, zone)}
         self.last_request = copy.deepcopy(request)
         if request["type"] == "select_effectyn":
-            self.opportunities.add((request["player"], request["code"], self.effect_number(request)))
+            self.opportunities.append((request["player"], request))
         if request["type"] == "select_chain":
-            self.opportunities.update((request["player"], e["code"], self.effect_number(e)) for e in request["chains"])
+            self.opportunities.extend((request["player"], e) for e in request["chains"])
         while self.actions and self.actions[0].get("do") == "decline" and request["type"] in STABLE:
             action = self.take()
-            if self.find(request.get("activatable", []), action) is not None:
-                self.declined.append(action["card"])
+            entries = request.get("activatable", [])
+            index = self.find(entries, action)
+            if index is not None and request.get("player") == action.get("player", 0):
+                self._decline(entries[index])
             self.say("→ 选择不发动 " + self.core.name(action["card"]))
         return super().finished(request)
 
@@ -90,9 +126,9 @@ class IntentRunner(Runner):
 
     def _trigger_action(self, request):
         policy = self.trigger
-        if policy is None:
+        if policy is None or request["player"] != policy.get("player", 0):
             return None
-        if request["type"] == "select_effectyn" and policy["card"] == request["code"]:
+        if request["type"] == "select_effectyn" and self.candidates([request], policy):
             return policy
         if request["type"] == "select_chain" and self.find(request["chains"], policy) is not None:
             return policy
@@ -100,16 +136,23 @@ class IntentRunner(Runner):
 
     def on_select_effectyn(self, request, action):
         policy = self._trigger_action(request)
+        if self.trigger and policy is None:
+            self.duel.respond_int(0)
+            return
+        if policy is None and action and action.get("do") in ("activate", "decline") and not self.candidates([request], action):
+            self.duel.respond_int(0)
+            return
         if policy is not None:
             self.intent, self.choices = policy, list(policy.get("choose", []))
+            self.trigger = None
             self.say("→ %s%s的效果" % ("不发动" if policy.get("decline") else "发动", self.core.name(request["code"])))
             self.duel.respond_int(0 if policy.get("decline") else 1)
             if policy.get("decline"):
-                self.declined.append(request["code"])
+                self._decline(request)
         elif action and action.get("do") == "decline" and action.get("card") == request["code"]:
             self.take()
             self.say("→ 选择不发动 " + self.core.name(request["code"]))
-            self.declined.append(request["code"])
+            self._decline(request)
             self.duel.respond_int(0)
         else:
             super().on_select_effectyn(request, action)
@@ -118,11 +161,12 @@ class IntentRunner(Runner):
         policy = self._trigger_action(request)
         if policy is not None:
             self.intent, self.choices = policy, list(policy.get("choose", []))
+            self.trigger = None
             if policy.get("decline"):
                 if request["forced"]:
                     raise ScenarioError("意图要求不发动，但引擎提示必须发动。")
                 self.duel.respond_int(-1)
-                self.declined.append(policy["card"])
+                self._decline(request["chains"][self.find(request["chains"], policy)])
             else:
                 self.duel.respond_int(self.find(request["chains"], policy))
             return
@@ -131,7 +175,7 @@ class IntentRunner(Runner):
             if request["forced"]:
                 raise ScenarioError("意图要求不发动，但引擎提示必须发动。")
             self.duel.respond_int(-1)
-            self.declined.append(action["card"])
+            self._decline(request["chains"][self.find(request["chains"], action)])
             return
         super().on_select_chain(request, action)
 
@@ -158,7 +202,9 @@ class IntentRunner(Runner):
                 raise ScenarioError("指定的攻击者当前不能攻击。")
             action = self.take()
             self.choices = [action["target"]] if action.get("target") else []
-            self.say("→ 攻击 " + self.core.name(action.get("target", 0)))
+            target = action.get("target")
+            code = target["code"] if isinstance(target, dict) else target
+            self.say("→ 攻击 " + self.core.name(code) if code else "→ 直接攻击")
             self.duel.respond_int((index << 16) | 1)
         else:
             super().on_select_battlecmd(request, action)
@@ -204,20 +250,24 @@ class IntentRunner(Runner):
     def check(self, spec, request):
         before = len(self.failures)
         completed = False
+        actual = subject = None
         try:
+            if "card" in spec and spec["check"] not in ("event", "count"):
+                actor = dict(spec, **{"in": spec["from"]}) if "from" in spec else spec
+                card = self.find_card(actor)
+                if card is not None:
+                    subject = [spec.get("player", 0), card["location"], card["sequence"]]
             if spec.get("check") == "offered" and spec.get("as") == "chain":
-                spec["_seen"] = any(p == spec.get("player", 0) and code == spec["card"] and
-                    ("effect" not in spec or effect in (None, spec["effect"])) for p, code, effect in self.opportunities)
-            elif spec.get("check") == "offered" and spec.get("as") in IDLE_LISTS:
-                key = IDLE_LISTS[spec["as"]][0]
-                entries = request.get(key, [])
-                index = self.find(entries, spec)
-                request = dict(request, **{key: [entries[index]] if index is not None else []})
-            super().check(spec, request)
+                entries = [entry for p, entry in self.opportunities if p == spec.get("player", 0)]
+                spec["_seen"] = bool(self.candidates(entries, spec))
+            elif spec.get("check") == "offered" and "seq" in spec and "card" in spec:
+                if subject is None:
+                    raise ScenarioError("指定格子里找不到待检查的卡，请核对 from 和 seq。")
+            actual = super().check(spec, request)
             completed = True
         finally:
             self.check_results.append({"spec": {k: v for k, v in spec.items() if not k.startswith("_")},
-                "completed": completed, "passed": completed and len(self.failures) == before,
+                "completed": completed, "actual": actual, "subject": subject, "passed": completed and len(self.failures) == before,
                 "errors": self.failures[before:]})
 
     def report(self):

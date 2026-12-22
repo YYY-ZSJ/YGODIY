@@ -8,12 +8,10 @@ import sys
 import threading
 import traceback
 
-import app_preferences
 from PyQt5.QtCore import QTimer
 
+import app_preferences
 from common import (
-    _call_original,
-    _json_clone,
     _plain_text_from,
     _safe_call,
     _set_line_text_silent,
@@ -22,6 +20,10 @@ from common import (
     _tab_log,
     _text_from,
 )
+from editors.card_ids import _LANGUAGE_RECORD_KEY, _card_uid
+from manga import _manga_refresh
+from mode_styles import _create_rd_language_bar, _mode_style_key_of, _rd_language_bar_sync
+from rd_frame import _schedule_rd_frame_sync
 
 
 def _preload_translation_model():
@@ -64,10 +66,9 @@ def _translate_apply(editor, values):
     _safe_call(getattr(editor, "update_text", None))
     _safe_call(getattr(editor, "update_lb_text", None))
     app = getattr(editor, "parent_app", None)
-    _safe_call(globals().get("_schedule_rd_frame_sync"), app)
-    refresh = globals().get("_manga_refresh")
-    if refresh is not None and getattr(app, "current_mode", None) == getattr(app, "_manga_mode_index", object()):
-        _safe_call(refresh, app, force=True)
+    _safe_call(_schedule_rd_frame_sync, app)
+    if getattr(app, "current_mode", None) == getattr(app, "_manga_mode_index", object()):
+        _safe_call(_manga_refresh, app, force=True)
 
 
 # ---------------------------------------------------------------------------
@@ -82,43 +83,7 @@ def _translate_apply(editor, values):
 # （128 位随机数，另外还会避开所有现有卡片的编号）。改卡名、改效果都不影响编号；
 # 复制卡片/卡包时副本领新编号；只有卡片（或所在卡包）被删除，它的编号才不再被占用。
 # ---------------------------------------------------------------------------
-_LANGUAGE_RECORD_KEY = "_language_texts"
-_CARD_UID_KEY = "_card_uid"
 _SOURCE_PREFERENCE = ("简体中文", "繁体中文", "繁体中文2")
-
-
-def _all_tabs(manager):
-    for pack in getattr(manager, "packs", None) or []:
-        for tab in (pack.get("tabs") if isinstance(pack, dict) else None) or []:
-            if isinstance(tab, dict):
-                yield tab
-
-
-def _new_card_uid(manager):
-    import uuid
-
-    in_use = {tab.get(_CARD_UID_KEY) for tab in _all_tabs(manager)}
-    while True:
-        uid = uuid.uuid4().hex
-        if uid not in in_use:
-            return uid
-
-
-def _assign_card_uids(manager):
-    """给没有编号的卡补上编号；同一编号出现在多张卡上时（如旧数据），后出现的改发新编号。"""
-    seen = set()
-    for tab in _all_tabs(manager):
-        uid = tab.get(_CARD_UID_KEY)
-        if not uid or uid in seen:
-            uid = tab[_CARD_UID_KEY] = _new_card_uid(manager)
-        seen.add(uid)
-
-
-def _card_uid(manager, tab):
-    uid = tab.get(_CARD_UID_KEY)
-    if not uid:
-        uid = tab[_CARD_UID_KEY] = _new_card_uid(manager)
-    return uid
 
 
 def _current_tab(editor):
@@ -146,26 +111,6 @@ def _language_record(editor):
         record = holder[_LANGUAGE_RECORD_KEY] = {"card": uid, "texts": {}}
     record["card"] = uid  # 复制来的记录归新编号所有
     return record
-
-
-def _renew_copied_tab_uids(manager, before, source):
-    """复制卡片之后：副本领新的内部编号，并带上原卡的各语言文字记录（before 是复制前所有卡片的 id）。"""
-    for tab in _all_tabs(manager):
-        if id(tab) not in before:
-            tab[_CARD_UID_KEY] = _new_card_uid(manager)
-            record = source.get(_LANGUAGE_RECORD_KEY) if isinstance(source, dict) else None
-            if isinstance(record, dict):
-                tab[_LANGUAGE_RECORD_KEY] = _json_clone(record)
-                tab[_LANGUAGE_RECORD_KEY]["card"] = tab[_CARD_UID_KEY]
-
-
-def _renew_copied_pack_uids(manager, before):
-    """复制卡包之后：整个卡包是深拷贝来的，编号也被复制了，副本里的卡都发新编号。"""
-    for tab in _all_tabs(manager):
-        if id(tab) not in before:
-            tab[_CARD_UID_KEY] = _new_card_uid(manager)
-            if isinstance(tab.get(_LANGUAGE_RECORD_KEY), dict):
-                tab[_LANGUAGE_RECORD_KEY]["card"] = tab[_CARD_UID_KEY]
 
 
 _KANA_TEXT_RE = re.compile(r"[぀-ヿ]")
@@ -284,7 +229,7 @@ def _translation_done(job, values):
     _translate_apply(editor, values)
 
 
-def _ai_translate_previous_after_switch(editor):
+def _translate_language_snapshot(editor):
     pending = getattr(editor, "_ygodiy_language_before", None)
     editor._ygodiy_language_before = None
     if not pending:
@@ -395,6 +340,7 @@ def _name_font_family(editor, path):
     family = _NAME_FONT_FAMILIES.get(path)
     if family is None:
         from PyQt5.QtGui import QFontDatabase
+
         from utils import add_application_font
 
         module = sys.modules.get(type(editor).__module__)
@@ -451,7 +397,7 @@ def _apply_name_language_style(editor, language):
         group.setPos(x, y)
 
 
-def _render_name_in_own_language(editor, original, args, kwargs):
+def _render_name_in_own_language(editor, render):
     current = getattr(editor, "language", None)
     try:
         language = _name_language(editor, _text_from(getattr(editor, "card_name_edit", None)))
@@ -465,15 +411,15 @@ def _render_name_in_own_language(editor, original, args, kwargs):
             except Exception:
                 pass
             editor._ygodiy_name_style_language = None
-        return _call_original(original, editor, args, kwargs)
+        return render(editor)
     try:
         _apply_name_language_style(editor, language)
     except Exception:
         _tab_log("按卡名语言设置字体失败:\n" + traceback.format_exc())
-        return _call_original(original, editor, args, kwargs)
+        return render(editor)
     editor.language = language  # 宿主 update_card_name 只用它判断是否走英文排版
     try:
-        return _call_original(original, editor, args, kwargs)
+        return render(editor)
     finally:
         editor.language = current
         # 下次 update_language 会把字体改回当前语言，这里记下以便语言相同时恢复
@@ -500,10 +446,8 @@ def _strip_ruby_for_language(editor):
             _set_plain_text_silent(widget, _RUBY_MARK_RE.sub(r"\1", value))
 
 
-def _update_language_keeping_text(editor, standard, args, kwargs):
-    """OTCGWidget / PastWidget.update_language 的实现：standard 是编辑器原本的切换语言方法。
-
-    调用前记下旧语言与卡名 / 效果 / 灵摆效果，供用户亲手切换语言（activated）时翻译或还原。
+def _update_language_keeping_text(editor):
+    """切换前记下旧语言与卡名 / 效果 / 灵摆效果，供用户亲手切换语言（activated）时翻译或还原。
     """
     try:
         before = (str(getattr(editor, "language", "") or ""), _translate_snapshot(editor))
@@ -514,7 +458,7 @@ def _update_language_keeping_text(editor, standard, args, kwargs):
         # 宿主会把卡名字体改成新语言的；记下来，下次绘制卡名时按卡名自己的语言改回
         editor._ygodiy_name_style_language = str(
             getattr(getattr(editor, "lan_selector", None), "currentText", lambda: "")() or "")
-        return _call_original(standard, editor, args, kwargs)
+        return editor._standard_update_language()
     finally:
         editor._ygodiy_language_before = before
         # 用户选择时 activated 紧跟在本次调用之后（同一个事件里）；程序自己改语言
@@ -539,7 +483,7 @@ def _setup_language_translation(editor):
 
 
 def _install_rd_language_bar(app):
-    _translate_previous_install_rd_language_bar(app)
+    _create_rd_language_bar(app)
     bar = getattr(app, "_rd_language_bar", None)
     if bar is None or getattr(bar, "_ygodiy_translation_connected", False):
         return
@@ -558,8 +502,8 @@ def _install_rd_language_bar(app):
 # 于是出现「RD 是简中、文字却是日文」。切模式后若语言变了，就按用户切换语言同样处理：
 # 记下旧语言的文字，新语言有记录就还原，没有就翻译。
 # ---------------------------------------------------------------------------
-def _switch_mode_keeping_language(app, index, switch):
-    """由 switch(index) 完成模式切换，之后把 OCG 编辑器的语言改回切换前的（主窗口 switch_mode 调用）。"""
+def _switch_mode_keeping_language(app, index):
+    """切换模式后恢复 OCG 编辑器之前使用的语言。"""
     editor = getattr(app, "otcg_widget", None)
     selector = getattr(editor, "lan_selector", None)
     before_index = selector.currentIndex() if selector is not None else -1
@@ -569,18 +513,17 @@ def _switch_mode_keeping_language(app, index, switch):
             before = (str(getattr(editor, "language", "") or ""), _translate_snapshot(editor))
         except Exception:
             before = None
-    result = switch(index)
+    result = app._switch_mode_styled(index)
     try:
         ocg_family = _mode_style_key_of(app, getattr(app, "current_mode", None)) is not None
         if ocg_family and selector is not None and before_index >= 0 and selector.currentIndex() != before_index:
             # 无论切到哪个模式都保持当前语言：p34 会套用新模式自己记的语言，这里改回切换前的。
             # 卡片文字是三个模式共用的，本来就是这种语言，所以不需要翻译。
             selector.setCurrentIndex(before_index)
-            _safe_call(globals().get("_rd_language_bar_sync"), app)
-            _safe_call(globals().get("_schedule_rd_frame_sync"), app)
-            refresh = globals().get("_manga_refresh")
-            if refresh is not None and getattr(app, "current_mode", None) == getattr(app, "_manga_mode_index", object()):
-                _safe_call(refresh, app, force=True)
+            _safe_call(_rd_language_bar_sync, app)
+            _safe_call(_schedule_rd_frame_sync, app)
+            if getattr(app, "current_mode", None) == getattr(app, "_manga_mode_index", object()):
+                _safe_call(_manga_refresh, app, force=True)
         after = str(getattr(editor, "language", "") or "") if editor is not None else ""
         if before and ocg_family and after and after != before[0]:
             # 改不回去时（例如新模式没有这种语言）才按切换语言处理：记录、还原或翻译
@@ -639,7 +582,7 @@ def _translate_after_user_switch(editor):
             pending = (old, (converted, values[1], values[2]))
             editor._ygodiy_language_before = pending
     if _ai_translate_enabled(_ai_translate_mode_of(editor)):
-        return _ai_translate_previous_after_switch(editor)
+        return _translate_language_snapshot(editor)
     editor._ygodiy_language_before = None
     editor._ygodiy_translation_job = None  # 作废进行中的翻译
     if not pending:
@@ -671,6 +614,7 @@ def _ai_find_row(layout, widget):
 def _ai_add_toggle(container, selector, mode, editors):
     """在语言下拉所在那一组的末尾加「AI翻译」标签和开关。"""
     from PyQt5.QtWidgets import QLabel
+
     import customComponents as components
 
     if container is None or selector is None:
@@ -717,9 +661,3 @@ def _ai_install_toggles(app):
     _ai_add_toggle(past, getattr(past, "lan_selector", None), "past", (past,))
     panel = getattr(app, "_manga_panel", None)
     _ai_add_toggle(panel, getattr(panel, "lan_selector", None), "manga", (editor,))
-
-
-# 子系统之间互相引用：放在模块末尾导入（此时本模块的定义都已就绪），循环导入也能成立。
-from rd_frame import _schedule_rd_frame_sync
-from manga import _manga_refresh
-from mode_styles import _mode_style_key_of, _rd_language_bar_sync, _translate_previous_install_rd_language_bar

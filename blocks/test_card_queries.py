@@ -34,12 +34,12 @@ class BlockDuelCase(unittest.TestCase):
         cls.core = regression_core()
 
     def play(self, effects, field, actions, record=SPELL, other_scripts=None):
-        kind = "spell" if record == SPELL else "monster"
+        kind = "trap" if record["type"] & 0x4 else "spell" if record["type"] & 0x2 else "monster"
         model = card(CODE, self.id(), kind, effects)
         result = build(model)
         self.assertEqual(result["issues"], [])
         self.assertNotIn("（？）", result["desc"])
-        self.core.add_card(dict(record, code=CODE, name="测试卡", alias=0, setcodes=[]))
+        self.core.add_card(dict(record, code=CODE, name="测试卡", alias=0))
         script = result["lua"].encode()
         self.assertEqual(load_check(self.core, CODE, script), (True, []))
         self.core.overrides.update(other_scripts or {})

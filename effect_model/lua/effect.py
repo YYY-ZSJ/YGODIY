@@ -1,20 +1,25 @@
 """一个效果的注册代码与它的 condition / cost / target / operation 函数。"""
 
+from ..counters import counter_code
 from ..model import ModelError, applies, is_ref, limits_of
 from ..model.patterns import linked_count_times, same_original_name_ref
-from ..counters import counter_code
-from .acts import ActsMixin, PHASE_CODE
-from .common import CATEGORY, HINT, LANDED, LOC, SHORT, SUMMON_EVENTS, TYPE, able, cmp_lua, indent, sides, step_refs
-from .cont import ContMixin, SUMMON_TYPE
+from .acts import ActsMixin
+from .common import (
+    CATEGORY,
+    HINT,
+    LANDED,
+    LOC,
+    SHORT,
+    SUMMON_EVENTS,
+    able,
+    indent,
+    sides,
+    step_refs,
+)
+from .conditions import cond_exprs, condition_fn
+from .cont import ContMixin
+from .restrictions import after_resolution_lines, oath_parts
 
-LUA_OP = {"==": "==", "<=": "<=", ">=": ">=", "<": "<", ">": ">", "!=": "~="}
-FORBID = {"summon": ("ACTIVITY_SUMMON", "EFFECT_CANNOT_SUMMON"),
-          "flip_summon": ("ACTIVITY_FLIPSUMMON", "EFFECT_CANNOT_FLIP_SUMMON"),
-          "special_summon": ("ACTIVITY_SPSUMMON", "EFFECT_CANNOT_SPECIAL_SUMMON")}
-# 不是召唤类的玩家限制：(活动计数, 效果代码…)
-FORBID_PLAYER = {"normal_summon": ("ACTIVITY_NORMALSUMMON", ("EFFECT_CANNOT_SUMMON", "EFFECT_CANNOT_MSET")),
-                 "battle_phase": ("ACTIVITY_BATTLE_PHASE", ("EFFECT_CANNOT_BP",))}
-SELF_FORBID = {"attack": "EFFECT_CANNOT_ATTACK", "direct_attack": "EFFECT_CANNOT_DIRECT_ATTACK"}
 CHAINED_LINKS = ("and_if_you_do", "then", "and")      # 依赖前一步做成的连接
 # 「那之后，可以……」问玩家时的提示
 ASK_TEXT = {"destroy": "是否破坏？", "banish": "是否除外？", "send_to_gy": "是否送去墓地？", "add_to_hand": "是否加入手卡？",
@@ -215,7 +220,7 @@ class EffectGen(ActsMixin, ContMixin):
             limit = "1"
         if limit:
             L.append("%s:SetCountLimit(%s)" % (v, limit))
-        for kind, fn in (("Condition", self.condition_fn()), ("Cost", getattr(self, "shared_cost", None) or self.cost_fn()),
+        for kind, fn in (("Condition", condition_fn(self)), ("Cost", getattr(self, "shared_cost", None) or self.cost_fn()),
                          ("Target", self.target_fn()), ("Operation", self.operation_fn())):
             if fn:
                 L.append("%s:Set%s(%s)" % (v, kind, fn))
@@ -244,163 +249,6 @@ class EffectGen(ActsMixin, ContMixin):
             gen.shared_cost = cost
             out += gen.activated()
         return out
-
-    def value_lua(self, v):
-        """数值表达式 → Lua。数这张卡发动后所在的自己场上时，从手卡发动的要把它自己算进去。"""
-        if isinstance(v, int):
-            return str(v)
-        if "count" in v:
-            sel = v["count"]
-            s_, o_ = sides(sel)
-            if sel.get("filter"):
-                expr = "Duel.GetMatchingGroupCount(%s,tp,%s,%s,nil,e,tp)" % (self.g.filter_fn(sel), s_, o_)
-            else:
-                expr = "Duel.GetFieldGroupCount(tp,%s,%s)" % (s_, o_)
-            if self.eff.get("type") == "activation" and sel["who"] == "you" and set(sel["where"]) & {"field", "szone"}:
-                expr = "(%s+(e:GetHandler():IsLocation(LOCATION_HAND) and 1 or 0))" % expr
-            return expr
-        raise NotImplementedError("数值 %r 还没有 Lua 写法" % v)
-
-    # ------------------------------------------------------------ 条件
-
-    def cond_exprs(self, conds, pre):
-        """把条件列表译成表达式；需要的局部变量写进 pre。"""
-        out = []
-        for c in conds:
-            kind = c.get("cond")
-            if kind == "card_count":
-                sel = c["sel"]
-                s_, o_ = sides(sel)
-                op, n = c["cmp"]
-                if sel.get("filter"):
-                    f = self.g.filter_fn(sel)
-                    out.append("Duel.GetMatchingGroupCount(%s,tp,%s,%s,nil,e,tp)%s" % (f, s_, o_, cmp_lua(op, n)))
-                else:
-                    out.append("Duel.GetFieldGroupCount(tp,%s,%s)%s" % (s_, o_, cmp_lua(op, n)))
-            elif kind == "material_possession" and is_ref(c.get("what"), "self"):
-                op, n = c["cmp"]
-                out.append("e:GetHandler():GetOverlayCount()%s" % cmp_lua(op, n))
-            elif kind == "named_card_used":
-                flag = self.g.code_offset(self.g.flags[c["effect"]])
-                out.append("e:GetHandler():GetFlagEffect(%s)>0" % flag)
-            elif kind in ("own_turn", "opponent_turn"):
-                out.append("Duel.GetTurnPlayer()==%s" % ("tp" if kind == "own_turn" else "1-tp"))
-            elif kind == "self_location" and c.get("activated_from") == "set":
-                out.append("not e:GetHandler():IsStatus(STATUS_ACT_FROM_HAND) and e:GetHandler():IsLocation(LOCATION_SZONE)")
-            elif kind == "raw":
-                out.append(c["lua"])
-            elif kind == "battle_participant":
-                side = "tp" if c.get("side", "you") == "you" else "1-tp"
-                preds = self.g.preds({"filter": c.get("filter", []), "where": ["mzone"]},
-                                     ["$c:IsControler(%s)" % side, "$c:IsRelateToBattle()"])
-                name = "s.battlefilter%d" % self.k
-                self.g.add_func("function %s(c,tp)\n\treturn %s\nend" % (name, " and ".join(preds)))
-                pre += ["local a=Duel.GetAttacker()", "local d=Duel.GetAttackTarget()"]
-                out.append("d~=nil and d:IsFaceup() and (%s(a,tp) or %s(d,tp))" % (name, name))
-            elif kind == "value_compare":
-                out.append("%s%s%s" % (self.value_lua(c["left"]), LUA_OP[c["op"]], self.value_lua(c["right"])))
-            elif kind == "summon_history" and is_ref(c.get("what"), "self"):
-                out.append("e:GetHandler():IsSummonType(%s)" % SUMMON_TYPE[c["method"]])
-            else:
-                raise NotImplementedError("条件 %r 还没有 Lua 写法" % c)
-        return out
-
-    def event_exprs(self, pre):
-        on = self.eff.get("on")
-        if not on:
-            return []
-        out = []
-        ev = on["event"]
-        if self.eff.get("window", {}).get("phase") == "damage_step":
-            out.append("Duel.GetCurrentPhase()==PHASE_DAMAGE and not Duel.IsDamageCalculated()")
-        if isinstance(ev, list) or ev in SUMMON_EVENTS:
-            if on.get("method") and is_ref(on.get("subject"), "self"):
-                out.append("e:GetHandler():IsSummonType(%s)" % SUMMON_TYPE[on["method"]])
-        if ev == "sent_to_gy":
-            if "destroyed" in (on.get("reason") or []):
-                out.append("e:GetHandler():IsReason(REASON_DESTROY)")
-            if on.get("from"):
-                out.append("e:GetHandler():IsPreviousLocation(%s)" % "+".join(
-                    dict.fromkeys(LOC[w] for w in on["from"])))
-                if "hand" in on["from"]:
-                    out.append("e:GetHandler():IsPreviousControler(tp)")
-            if on.get("turn"):
-                out.append("Duel.GetTurnPlayer()==%s" % ("tp" if on["turn"] == "you" else "1-tp"))
-        elif ev == "attack_declared":
-            by = on.get("by", "any")
-            if by != "any":
-                out.append("Duel.GetAttacker():IsControler(%s)" % ("1-tp" if by == "opp" else "tp"))
-        elif ev == "becomes_attack_target":
-            out.append("Duel.GetAttackTarget()==e:GetHandler()")
-        elif ev == "phase_window":
-            if on.get("turn") in ("you", "opp"):
-                out.append("Duel.GetTurnPlayer()==%s" % ("tp" if on["turn"] == "you" else "1-tp"))
-        elif ev == "phase_end":
-            out.append("Duel.GetCurrentPhase()==%s" % PHASE_CODE[on["phase"]])
-        elif ev == "summon_attempt":
-            out.append("aux.NegateSummonCondition()")
-        elif ev == "effect_activated":
-            if "mzone" in self.eff["range"]:
-                out.append("not e:GetHandler():IsStatus(STATUS_BATTLE_DESTROYED)")
-            if on.get("by") == "opp":
-                out.append("rp==1-tp")
-            if on.get("what") == "card":
-                out.append("re:IsHasType(EFFECT_TYPE_ACTIVATE)")
-            if (on.get("where") or {}).get("column_of") == {"ref": "self"}:
-                out.append("e:GetHandler():GetColumnGroup():IsContains(re:GetHandler())")
-            kinds = set(on.get("kinds", ["monster", "spell", "trap"]))
-            if kinds != {"monster", "spell", "trap"}:
-                out.append("re:IsActiveType(%s)" % "+".join(TYPE[k] for k in sorted(kinds)))
-            inc = [x for x in on.get("includes", []) if x != "destroy_on_field"]
-            if inc:
-                alts = []
-                if "ss_from_deck" in inc:
-                    pre.append("local ex2,g2,gc2,dp2,dv2=Duel.GetOperationInfo(ev,CATEGORY_SPECIAL_SUMMON)")
-                    alts.append("(ex2 and dv2&LOCATION_DECK==LOCATION_DECK)")
-                if "send_from_deck_to_gy" in inc:
-                    pre.append("local ex3,g3,gc3,dp3,dv3=Duel.GetOperationInfo(ev,CATEGORY_TOGRAVE)")
-                    alts.append("(ex3 and dv3&LOCATION_DECK==LOCATION_DECK)")
-                    alts.append("re:IsHasCategory(CATEGORY_DECKDES)")
-                if "add_from_deck" in inc:
-                    alts.append("re:IsHasCategory(CATEGORY_DRAW)")
-                    alts.append("re:IsHasCategory(CATEGORY_SEARCH)")
-                if "special_summon_from_gy" in inc:
-                    pre.append("local ex4,g4,gc4,dp4,dv4=Duel.GetOperationInfo(ev,CATEGORY_SPECIAL_SUMMON)")
-                    alts.append("(ex4 and (dv4&LOCATION_GRAVE==LOCATION_GRAVE"
-                                " or g4 and g4:IsExists(Card.IsLocation,1,nil,LOCATION_GRAVE)))")
-                    alts.append("re:IsHasCategory(CATEGORY_GRAVE_SPSUMMON)")
-                out.append("(" + " or ".join(alts) + ")")
-            if on.get("targets"):
-                t = on["targets"]
-                pre.append("local tg=re:IsHasProperty(EFFECT_FLAG_CARD_TARGET) and Duel.GetChainInfo(ev,CHAININFO_TARGET_CARDS)")
-                cond = " and ".join(["c:IsLocation(%s)" % "+".join(LOC[w] for w in t["where"])] +
-                                    (["c:IsControler(tp)"] if t["who"] == "you" else
-                                     ["c:IsControler(1-tp)"] if t["who"] == "opp" else []) +
-                                    self.g.preds(t))
-                name = "s.chaintg%d" % self.k
-                self.g.add_func("function %s(c,tp)\n\treturn %s\nend" % (name, cond))
-                out.append("tg and tg:IsExists(%s,1,nil,tp)" % name)
-            if "destroy_on_field" in on.get("includes", []):
-                pre.append("local ex,tg,tc=Duel.GetOperationInfo(ev,CATEGORY_DESTROY)")
-                out.append("ex and tg~=nil and tc+tg:FilterCount(Card.IsOnField,nil)-tg:GetCount()>0")
-            acts = {s["act"] for s in self.eff["do"]}
-            if "negate_activation" in acts:
-                out.append("Duel.IsChainNegatable(ev)")
-            elif "negate_effect" in acts:
-                out.append("Duel.IsChainDisablable(ev)")
-        return out
-
-    def condition_fn(self):
-        pre = []
-        exprs = self.event_exprs(pre) + self.cond_exprs(self.eff["condition"], pre)
-        if not self.eff.get("on") and (self.eff.get("window") or {}).get("phase") == "damage_step":
-            exprs.insert(0, "Duel.GetCurrentPhase()==PHASE_DAMAGE and not Duel.IsDamageCalculated()")
-        if not exprs:
-            return None
-        name = "s.condition%d" % self.k
-        self.g.add_func("function %s(e,tp,eg,ep,ev,re,r,rp)\n%s\treturn %s\nend" % (
-            name, "".join("\t%s\n" % p for p in pre), "\n\t\tand ".join(exprs)))
-        return name
 
     # ------------------------------------------------------------ 代价
 
@@ -454,284 +302,13 @@ class EffectGen(ActsMixin, ContMixin):
             checks.append(chk)
             body.extend(do)
         for r in restricts:
-            chk, do = self.oath_parts(r)
+            chk, do = oath_parts(self, r)
             checks.extend(chk)
             body.extend(do)
         name = "s.cost%d" % self.k
         self.g.add_func("function %s(e,tp,eg,ep,ev,re,r,rp,chk)\n\tif chk==0 then return %s end\n%s\nend" % (
             name, " and ".join(checks), "\n".join(indent(body))))
         return name
-
-    def oath_parts(self, r):
-        """整回合誓约（发动条件）：发动前这回合没做过，发动后到回合结束也不能做（「这张卡发动的回合，自己不能……」）。
-        卡的发动被无效时誓约跟着解除，只是效果被无效时仍然留着（强欲而谦虚之壶的官方说明）——引擎的 OATH 正是这样。"""
-        if r["who"] == "both":
-            raise NotImplementedError("整回合的自肃目前只支持限制自己或这张卡")
-        checks, body = [], []
-        if r["who"] == "self":
-            for i, f in enumerate(r["forbid"]):
-                if f != "attack":
-                    raise NotImplementedError("整回合的「这张卡不能直接攻击」还没有 Lua 写法（没有对应的活动记录）")
-                checks.append("e:GetHandler():GetAttackAnnouncedCount()==0")
-                le = "oe%d" % (i + 1)
-                body += ["local %s=Effect.CreateEffect(e:GetHandler())" % le, "%s:SetType(EFFECT_TYPE_SINGLE)" % le,
-                         "%s:SetProperty(EFFECT_FLAG_CANNOT_DISABLE+EFFECT_FLAG_OATH)" % le,
-                         "%s:SetCode(%s)" % (le, SELF_FORBID[f]),
-                         "%s:SetReset(RESET_EVENT+RESETS_STANDARD+RESET_PHASE+PHASE_END)" % le,
-                         "e:GetHandler():RegisterEffect(%s,true)" % le]
-            return checks, body
-        n = 0
-        for f in r["forbid"]:
-            n += 1
-            le = "oe%d" % n
-            if f == "attack":                # 「这张卡发动的回合，自己不用「X」怪兽不能攻击宣言」
-                if (r.get("except") or {}).get("card"):
-                    raise NotImplementedError("整回合的「这张卡 / 对象以外的怪兽不能攻击」还没有 Lua 写法")
-                limit = self.monster_limit_fn(r)
-                if limit:
-                    counter = self.g.activity_counter("ACTIVITY_ATTACK", self.attack_counter_fn(r))
-                    checks.append("Duel.GetCustomActivityCount(%s,tp,ACTIVITY_ATTACK)==0" % counter)
-                else:
-                    checks.append("Duel.GetActivityCount(tp,ACTIVITY_ATTACK)==0")
-                body += ["local %s=Effect.CreateEffect(e:GetHandler())" % le, "%s:SetType(EFFECT_TYPE_FIELD)" % le,
-                         "%s:SetProperty(EFFECT_FLAG_OATH)" % le, "%s:SetCode(EFFECT_CANNOT_ATTACK_ANNOUNCE)" % le,
-                         "%s:SetTargetRange(LOCATION_MZONE,0)" % le]
-                if limit:
-                    body.append("%s:SetTarget(%s)" % (le, limit))
-                body += ["%s:SetReset(RESET_PHASE+PHASE_END)" % le, "Duel.RegisterEffect(%s,tp)" % le]
-                continue
-            if f == "activate":              # 「这张卡发动的回合，自己不能把「X」卡以外的魔法卡发动」
-                counter = self.g.activity_counter("ACTIVITY_CHAIN", self.chain_counter_fn(r))
-                checks.append("Duel.GetCustomActivityCount(%s,tp,ACTIVITY_CHAIN)==0" % counter)
-                body += ["local %s=Effect.CreateEffect(e:GetHandler())" % le, "%s:SetType(EFFECT_TYPE_FIELD)" % le,
-                         "%s:SetProperty(EFFECT_FLAG_PLAYER_TARGET+EFFECT_FLAG_OATH)" % le,
-                         "%s:SetCode(EFFECT_CANNOT_ACTIVATE)" % le, "%s:SetTargetRange(1,0)" % le,
-                         "%s:SetValue(%s)" % (le, self.activate_limit_fn(r)),
-                         "%s:SetReset(RESET_PHASE+PHASE_END)" % le, "Duel.RegisterEffect(%s,tp)" % le]
-                continue
-            if f not in FORBID_PLAYER and f not in FORBID:
-                from ..model.vocab import RESTRICT_FORBID_ZH
-                raise NotImplementedError("整回合的「%s」还没有 Lua 写法（引擎没有本回合做过没有的记录），"
-                                          "请改用「这个效果的发动后」或「这个回合」" % RESTRICT_FORBID_ZH.get(f, f))
-            if f in FORBID_PLAYER:
-                activity, codes = FORBID_PLAYER[f]
-                checks.append("Duel.GetActivityCount(tp,%s)==0" % activity)
-                for j, code in enumerate(codes):
-                    v = le if j == 0 else "%s_%d" % (le, j)
-                    body += ["local %s=Effect.CreateEffect(e:GetHandler())" % v, "%s:SetType(EFFECT_TYPE_FIELD)" % v,
-                             "%s:SetProperty(EFFECT_FLAG_PLAYER_TARGET+EFFECT_FLAG_OATH)" % v, "%s:SetCode(%s)" % (v, code),
-                             "%s:SetReset(RESET_PHASE+PHASE_END)" % v, "%s:SetTargetRange(1,0)" % v,
-                             "Duel.RegisterEffect(%s,tp)" % v]
-                continue
-            activity, code = FORBID[f]
-            limit = self.summon_limit_fn(r, f)
-            if limit and (r.get("only") or r.get("from")):
-                counter = self.g.activity_counter(activity, self.counter_filter_fn(r))
-                checks.append("Duel.GetCustomActivityCount(%s,tp,%s)==0" % (counter, activity))
-            else:
-                checks.append("Duel.GetActivityCount(tp,%s)==0" % activity)
-            body += ["local %s=Effect.CreateEffect(e:GetHandler())" % le, "%s:SetType(EFFECT_TYPE_FIELD)" % le,
-                     "%s:SetProperty(EFFECT_FLAG_PLAYER_TARGET+EFFECT_FLAG_OATH)" % le, "%s:SetCode(%s)" % (le, code),
-                     "%s:SetReset(RESET_PHASE+PHASE_END)" % le, "%s:SetTargetRange(1,0)" % le]
-            if (r.get("except") or {}).get("by_effect") == "this_card" and f == "special_summon":
-                body.append("%s:SetLabelObject(e)" % le)
-            if limit:
-                body.append("%s:SetTarget(%s)" % (le, limit))
-            body.append("Duel.RegisterEffect(%s,tp)" % le)
-        return checks, body
-
-    def _only_expr(self, r, var="c"):
-        """「不是X怪兽」里的 X：选卡过滤条件 → Lua 表达式；没有 only 时为 None。"""
-        if not r.get("only"):
-            return None
-        preds = self.g.preds({"where": ["mzone"], "filter": r["only"]}, var=var)
-        return " and ".join(preds) if preds else "true"
-
-    def summon_limit_fn(self, r, f):
-        """召唤类限制的 SetTarget：返回 true 的怪兽不能召唤 / 特殊召唤。没有任何筛选时返回 None（全面禁止）。"""
-        conds = []
-        if r.get("from"):                    # 「不能从卡组·额外卡组把怪兽特殊召唤」
-            conds.append("c:IsLocation(%s)" % "+".join(LOC[z] for z in r["from"]))
-        only = self._only_expr(r)
-        if only:
-            conds.append("not (%s)" % only)
-        if (r.get("except") or {}).get("by_effect") == "this_card" and f == "special_summon":
-            conds.append("e:GetLabelObject()~=se")       # 「这张卡的效果以外」：通常召唤没有效果，不用写
-        if not conds:
-            return None
-        body = "function %%s(e,c,sump,sumtype,sumpos,targetp,se)\n\treturn %s\nend" % " and ".join(conds)
-        base = "s.%slimit%d" % ("sp" if f == "special_summon" else "sum", self.k)
-        name, n = base, 1
-        while any(fn.startswith("function %s(" % name) for fn in self.g.funcs):
-            if body % name in self.g.funcs:          # 同一个效果的整回合与处理后用同一个限制：共用
-                return name
-            n += 1
-            name = "%s_%d" % (base, n)
-        self.g.add_func(body % name)
-        return name
-
-    def counter_filter_fn(self, r):
-        """自定义活动计数的过滤：返回 true 的特殊召唤不算数（表侧的「X」怪兽，或者不是从额外卡组出来的）。"""
-        only = self._only_expr(r)
-        ok = "c:IsFaceup() and %s" % only if only else None
-        if r.get("from"):
-            ok = "not c:IsSummonLocation(%s)" % "+".join(LOC[z] for z in r["from"]) + (" or %s" % ok if ok else "")
-        body = "function %%s(c)\n\treturn %s\nend" % (ok or "false")
-        base = name = "s.counterfilter%d" % self.k
-        n = 1
-        while any(fn.startswith("function %s(" % name) for fn in self.g.funcs):
-            if body % name in self.g.funcs:
-                return name
-            n += 1
-            name = "%s_%d" % (base, n)
-        self.g.add_func(body % name)
-        return name
-
-    def after_resolution_lines(self):
-        """处理后建立的自肃（「这个效果的发动后，直到回合结束时……」）：写在处理的最后。效果被无效时不处理也就不建立；
-        主要处理没成功仍然建立（卫星闪灵启辉器的官方说明）。"""
-        out = []
-        for r in self.eff["restrict"]:
-            if r["span"] not in ("after_resolution", "this_turn"):     # 「这个回合，……」也在处理时登记
-                continue
-            if r["until"] == "end_of_turn":
-                reset = "RESET_PHASE+PHASE_END"
-            else:
-                reset = "RESET_PHASE+PHASE_END+RESET_SELF_TURN,Duel.GetTurnPlayer()==tp and 2 or 1"
-            if r["who"] == "self":
-                out.append("if c:IsRelateToEffect(e) then")
-                for i, f in enumerate(r["forbid"]):
-                    v = "re%d" % (i + 1)
-                    out += indent(["local %s=Effect.CreateEffect(c)" % v, "%s:SetType(EFFECT_TYPE_SINGLE)" % v,
-                                   "%s:SetCode(%s)" % (v, SELF_FORBID[f]),
-                                   "%s:SetReset(RESET_EVENT+RESETS_STANDARD+%s)" % (v, reset), "c:RegisterEffect(%s)" % v])
-                out.append("end")
-                continue
-            rng = "1,1" if r["who"] == "both" else "1,0"
-            for i, f in enumerate(r["forbid"]):
-                if f not in FORBID_PLAYER and f not in FORBID:
-                    out += self.lock_lines(r, f, "re%d_0" % (i + 1), reset)
-                    continue
-                if f in FORBID_PLAYER:
-                    codes = FORBID_PLAYER[f][1]
-                    limit = None
-                else:
-                    codes = (FORBID[f][1],)
-                    limit = self.summon_limit_fn(r, f)
-                for j, code in enumerate(codes):
-                    v = "re%d_%d" % (i + 1, j)
-                    out += ["local %s=Effect.CreateEffect(c)" % v, "%s:SetType(EFFECT_TYPE_FIELD)" % v,
-                            "%s:SetProperty(EFFECT_FLAG_PLAYER_TARGET)" % v, "%s:SetCode(%s)" % (v, code),
-                            "%s:SetTargetRange(%s)" % (v, rng)]
-                    if (r.get("except") or {}).get("by_effect") == "this_card" and f == "special_summon":
-                        out.append("%s:SetLabelObject(e)" % v)
-                    if limit:
-                        out.append("%s:SetTarget(%s)" % (v, limit))
-                    out += ["%s:SetReset(%s)" % (v, reset), "Duel.RegisterEffect(%s,tp)" % v]
-        return out
-
-    def lock_lines(self, r, f, v, reset):
-        """处理时登记的第二批限制（写法照官方卡：造反剧、共斗、大寒气、左腕的代偿、强欲而金满之壶、灵摆停顿、
-        铁兽战线、No.72……）。"""
-        both = r["who"] == "both"
-        head = ["local %s=Effect.CreateEffect(c)" % v, "%s:SetType(EFFECT_TYPE_FIELD)" % v]
-        tail = ["%s:SetReset(%s)" % (v, reset), "Duel.RegisterEffect(%s,tp)" % v]
-        if f in ("attack", "direct_attack"):          # 「这张卡以外的自己怪兽不能攻击」「自己不用「X」怪兽不能直接攻击」
-            code = {"attack": "EFFECT_CANNOT_ATTACK", "direct_attack": "EFFECT_CANNOT_DIRECT_ATTACK"}[f]
-            out = head + ["%s:SetCode(%s)" % (v, code),
-                          "%s:SetTargetRange(LOCATION_MZONE,%s)" % (v, "LOCATION_MZONE" if both else "0")]
-            limit = self.monster_limit_fn(r)
-            if limit:
-                out.append("%s:SetTarget(%s)" % (v, limit))
-            card = (r.get("except") or {}).get("card")
-            if card == "self":
-                out.append("%s:SetLabel(c:GetFieldID())" % v)
-            elif card == "targets":
-                out.append("%s:SetLabel(tc and tc:GetFieldID() or 0)" % v)
-            return out + tail
-        rng = "1,1" if both else "1,0"
-        player = ["%s:SetProperty(EFFECT_FLAG_PLAYER_TARGET)" % v, "%s:SetTargetRange(%s)" % (v, rng)]
-        if f == "activate":                            # 「自己不能把地属性以外的怪兽的效果发动」
-            return head + player + ["%s:SetCode(EFFECT_CANNOT_ACTIVATE)" % v,
-                                    "%s:SetValue(%s)" % (v, self.activate_limit_fn(r))] + tail
-        if f == "set":                                 # 「自己不能把卡盖放」「自己不能把魔法·陷阱卡盖放」
-            codes = ["EFFECT_CANNOT_SSET"] + (["EFFECT_CANNOT_MSET", "EFFECT_CANNOT_TURN_SET"]
-                                               if r.get("kinds", "card") == "card" else [])
-            out = []
-            for j, code in enumerate(codes):
-                w = "%s_%d" % (v, j)
-                out += ["local %s=Effect.CreateEffect(c)" % w, "%s:SetType(EFFECT_TYPE_FIELD)" % w,
-                        "%s:SetProperty(EFFECT_FLAG_PLAYER_TARGET)" % w, "%s:SetTargetRange(%s)" % (w, rng),
-                        "%s:SetCode(%s)" % (w, code), "%s:SetTarget(aux.TRUE)" % w,
-                        "%s:SetReset(%s)" % (w, reset), "Duel.RegisterEffect(%s,tp)" % w]
-            return out
-        if f == "draw_by_effect":                      # 「自己不能用卡的效果抽卡」
-            return head + player + ["%s:SetCode(EFFECT_CANNOT_DRAW)" % v] + tail
-        if f == "search":                              # 「自己不能用抽卡以外的方法从卡组把卡加入手卡」
-            return head + player + ["%s:SetCode(EFFECT_CANNOT_TO_HAND)" % v,
-                                    "%s:SetTarget(aux.TargetBoolFunction(Card.IsLocation,LOCATION_DECK))" % v] + tail
-        if f == "material":                            # 「自己不是兽族怪兽不能作为连接素材」
-            code = "EFFECT_CANNOT_BE_%s_MATERIAL" % r["method"].upper()
-            only = self._only_expr(r)
-            val = self._fn("s.matval%d" % self.k, "function %s(e,c)\n\tif not c then return false end\n"
-                                                    "\treturn c:IsControler(e:GetHandlerPlayer())\nend")
-            out = head + ["%s:SetCode(%s)" % (v, code),
-                          "%s:SetProperty(EFFECT_FLAG_SET_AVAILABLE+EFFECT_FLAG_IGNORE_IMMUNE)" % v,
-                          "%s:SetTargetRange(0xff,0xff)" % v]
-            if only:
-                name = self._fn("s.matlimit%d" % self.k, "function %%s(e,c)\n\treturn not (%s)\nend" % only)
-                out.append("%s:SetTarget(%s)" % (v, name))
-            return out + ["%s:SetValue(%s)" % (v, val)] + tail
-        if f == "half_battle_damage":                  # 「对方受到的战斗伤害变成一半」
-            return head + ["%s:SetCode(EFFECT_CHANGE_BATTLE_DAMAGE)" % v,
-                           "%s:SetProperty(EFFECT_FLAG_PLAYER_TARGET)" % v, "%s:SetTargetRange(0,1)" % v,
-                           "%s:SetValue(HALF_DAMAGE)" % v] + tail
-        raise NotImplementedError("自肃「%s」还没有 Lua 写法" % f)
-
-    def _fn(self, base, body):
-        """按 body（里面的 %s 是函数名）登记一个函数；同样的函数已经有了就共用，不同的换个名字。"""
-        name, n = base, 1
-        while any(fn.startswith("function %s(" % name) for fn in self.g.funcs):
-            if body % name in self.g.funcs:
-                return name
-            n += 1
-            name = "%s_%d" % (base, n)
-        self.g.add_func(body % name)
-        return name
-
-    def monster_limit_fn(self, r):
-        """攻击类限制的 SetTarget：返回 true 的怪兽不能攻击（不是 X 的；这张卡 / 对象以外的，用 Label 里的 FieldID）。"""
-        conds = []
-        only = self._only_expr(r)
-        if only:
-            conds.append("not (%s)" % only)
-        if (r.get("except") or {}).get("card"):
-            conds.append("c:GetFieldID()~=e:GetLabel()")
-        if not conds:
-            return None
-        return self._fn("s.atklimit%d" % self.k, "function %%s(e,c)\n\treturn %s\nend" % " and ".join(conds))
-
-    def attack_counter_fn(self, r):
-        """「攻击」的自定义活动计数：X 怪兽的攻击不算数。"""
-        return self._fn("s.atkcounter%d" % self.k, "function %%s(c)\n\treturn %s\nend" % self._only_expr(r))
-
-    def activate_match(self, r, re="re"):
-        """「发动」限制针对的是哪些发动：怪兽的效果 / 魔法·陷阱卡的效果 / 卡的效果 / 魔法卡的发动，再除去 X。"""
-        kind = {"monster": "%s:IsActiveType(TYPE_MONSTER)", "spell_trap": "%s:IsActiveType(TYPE_SPELL+TYPE_TRAP)",
-                "card": None, "spell": "%s:IsHasType(EFFECT_TYPE_ACTIVATE) and %s:IsActiveType(TYPE_SPELL)"}[
-                    r.get("kinds", "monster")]
-        conds = [kind.replace("%s", re)] if kind else []
-        only = self._only_expr(r, var="%s:GetHandler()" % re)
-        if only:
-            conds.append("not (%s)" % only)
-        return " and ".join(conds) or "true"
-
-    def activate_limit_fn(self, r):
-        return self._fn("s.actlimit%d" % self.k, "function %%s(e,re,tp)\n\treturn %s\nend" % self.activate_match(r))
-
-    def chain_counter_fn(self, r):
-        """「发动」的自定义活动计数（ACTIVITY_CHAIN）：不受限制的发动不算数。"""
-        return self._fn("s.chaincounter%d" % self.k, "function %%s(re,tp,cid)\n\treturn not (%s)\nend" % self.activate_match(r))
 
     # ------------------------------------------------------------ 对象与可行性
 
@@ -924,7 +501,7 @@ class EffectGen(ActsMixin, ContMixin):
         if eff["id"] in self.g.flags:
             flag = self.g.code_offset(self.g.flags[eff["id"]])
             body.append("c:RegisterFlagEffect(%s,RESET_EVENT+RESETS_STANDARD+RESET_PHASE+PHASE_END,0,1)" % flag)
-        tail = self.after_resolution_lines()
+        tail = after_resolution_lines(self)
         if tail:
             # 处理中途 return 的写法（衍生物放不下等）也要登记自肃：把处理包进一个局部函数
             if any(line.lstrip().startswith("return") or " return " in line for line in body[1:]):
@@ -958,7 +535,7 @@ class EffectGen(ActsMixin, ContMixin):
                                        or (step.get("as") and step["as"] in step_refs(nxt)))
         pre, guard, call, post, success = self.step_code(step)
         if step.get("if"):
-            guard = [" and ".join(self.cond_exprs(step["if"], pre))] + guard
+            guard = [" and ".join(cond_exprs(self, step["if"], pre))] + guard
         out = list(pre)
         if chained and success is None:
             from ..zh import consequence_ref
@@ -1303,7 +880,7 @@ class EffectGen(ActsMixin, ContMixin):
                     "%s:SetCode(EFFECT_REMAIN_FIELD)" % v, "c:RegisterEffect(%s)" % v]
         if r == "activate_from_hand":
             pre = []
-            exprs = self.cond_exprs(eff["condition"], pre)
+            exprs = cond_exprs(self, eff["condition"], pre)
             self.g.add_func("function s.handcon%d(e)\n\tlocal tp=e:GetHandlerPlayer()\n%s\treturn %s\nend" % (
                 k, "".join("\t%s\n" % p for p in pre), " and ".join(exprs) or "true"))
             code = "EFFECT_TRAP_ACT_IN_HAND" if self.card["card"]["kind"] == "trap" else "EFFECT_QP_ACT_IN_NTPHAND"
@@ -1324,7 +901,7 @@ class EffectGen(ActsMixin, ContMixin):
         if limit:
             L.append("%s:SetCountLimit(%s)" % (v, limit))
         pre = []
-        exprs = self.cond_exprs(eff["condition"], pre)
+        exprs = cond_exprs(self, eff["condition"], pre)
         if eff["cost"]:
             step = eff["cost"][0]
             if step["act"] != "send_to_gy":

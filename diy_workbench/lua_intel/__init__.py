@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 
+from blocks.script.constants import constant_table
 from diy_workbench.ai.lua_reference import parse_constants, parse_functions
 
 FOLDER = Path(__file__).parent
@@ -23,11 +24,10 @@ class Entry:
 class LuaIntel:
     def __init__(self):
         functions = parse_functions((FOLDER / "_functions.txt").read_text(encoding="utf-8-sig"))
-        constant_text = (FOLDER / "constant.lua").read_text(encoding="utf-8-sig", errors="replace")
+        constant_text, values = constant_table()
         meanings = parse_constants(constant_text)
         self.functions = [Entry(name, "函数", row["signature"], row["doc"]) for name, row in sorted(functions.items())]
-        self.constants = [Entry(name, "常量", value, meanings.get(name, ""))
-                          for name, value in re.findall(r"^([A-Z][A-Z0-9_]+)\s*=\s*([^\s-]+)", constant_text, re.M)]
+        self.constants = [Entry(name, "常量", value, meanings.get(name, "")) for name, value in values.items()]
         snippets = json.loads((FOLDER / "snippets.json").read_text(encoding="utf-8"))
         self.snippets = [Entry(row["prefix"], "片段", row.get("description", ""), "\n".join(row["body"]), "\n".join(row["body"])) for row in snippets.values()]
         self.by_name = {entry.name: entry for entry in self.functions + self.constants}

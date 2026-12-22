@@ -2,7 +2,7 @@
 
 | 内容 | 位置 | 来源 | 许可 |
 | --- | --- | --- | --- |
-| Lua 函数说明、常量表、代码片段 | `diy_workbench/lua_intel/` | [DataEditorY](https://github.com/kkr223/DataEditorY) 的 `resources/lua-intel` | MIT（该项目在 `package.json` 中声明，仓库没有单独的 LICENSE 文件） |
+| Lua 函数说明、常量表、代码片段 | `diy_workbench/lua_intel/`、`blocks/script/constant.lua` | [DataEditorY](https://github.com/kkr223/DataEditorY) 的 `resources/lua-intel` | MIT（该项目在 `package.json` 中声明，仓库没有单独的 LICENSE 文件） |
 
 对局测试使用 ygopro-core 引擎，引擎文件不包含在本仓库中。
 

@@ -1,13 +1,11 @@
-"""补丁子系统共用的导入、常量与小工具（控件读写、日志、缓存、调用原方法等）。
-
-由补丁分片 p01、p02、p03、p04、p05、p06、p07、p09、p10、p13、p14、p45 整理而来。
-"""
+"""编辑器共用的控件读写、日志、缓存和显示选项。"""
 
 import copy
 import io
 import os
 import sys
 from runtime_paths import app_dir as _app_dir
+from ygopack.cardinfo import ATTRIBUTE_BITS, LINK_MARKERS, RACE_BITS, RACES
 
 from PyQt5.QtCore import QTimer, Qt
 from PyQt5.QtGui import QPixmap
@@ -26,45 +24,9 @@ _EFFECT_LAYOUT_DEFAULTS = {
 }
 _EDITOR_TEXT_DEBOUNCE_MS = 90
 
-_RACES = {
-    1: "战士族",
-    2: "魔法师族",
-    4: "天使族",
-    8: "恶魔族",
-    16: "不死族",
-    32: "机械族",
-    64: "水族",
-    128: "炎族",
-    256: "岩石族",
-    512: "鸟兽族",
-    1024: "植物族",
-    2048: "昆虫族",
-    4096: "雷族",
-    8192: "龙族",
-    16384: "兽族",
-    32768: "兽战士族",
-    65536: "恐龙族",
-    131072: "鱼族",
-    262144: "海龙族",
-    524288: "爬虫类族",
-    1048576: "念动力族",
-    2097152: "幻神兽族",
-    4194304: "创造神族",
-    8388608: "幻龙族",
-    16777216: "电子界族",
-    33554432: "幻想魔族",
-}
-_ATTRIBUTES = {
-    1: "地",
-    2: "水",
-    4: "炎",
-    8: "风",
-    16: "光",
-    32: "暗",
-    64: "神",
-}
-_MAIN_TYPES = ("通常", "融合", "仪式", "同调", "超量", "连接", "衍生物")
-_LINK_MARKERS = (64, 128, 256, 8, 32, 1, 2, 4)
+_RACES = dict(sorted(zip(RACE_BITS, RACES)))
+_ATTRIBUTES = {bit: name for name, bit in ATTRIBUTE_BITS.items()}
+_LINK_MARKERS = LINK_MARKERS
 _CARD_TYPE_FILTERS = (
     ("通常", 0x10),
     ("效果", 0x20),
@@ -519,31 +481,6 @@ def _attach_editor_button(editor, button, reference_names=()):
     except Exception:
         return False
     return False
-
-
-def _original_positional_limit(original):
-    """返回原方法除 self 外可接受的位置参数个数；None 表示可变参数（不限）。"""
-    try:
-        import inspect
-
-        parameters = list(inspect.signature(original).parameters.values())
-    except (TypeError, ValueError):
-        return 0
-    count = 0
-    for parameter in parameters:
-        if parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD):
-            count += 1
-        elif parameter.kind == parameter.VAR_POSITIONAL:
-            return None
-    return max(0, count - 1)
-
-
-def _call_original(original, self, args, kwargs):
-    """调用原方法，并按原签名裁剪多余的位置参数（Qt 信号常会多传参数）。"""
-    limit = _original_positional_limit(original)
-    if limit is None:
-        return original(self, *args, **kwargs)
-    return original(self, *args[:limit], **kwargs)
 
 
 _RARE_FRONT_Z = 10000.0

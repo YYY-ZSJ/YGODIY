@@ -33,6 +33,7 @@ class ChatView(QScrollArea):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.analysis_only = False
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -149,7 +150,7 @@ class ChatView(QScrollArea):
                 row.usage_text = tooltip(entry["usage"], self.number_style) if entry.get("usage") else ""
                 row.retry_button.setEnabled(not self.busy)
                 if row.changes is not None:
-                    row.changes.set_busy(self.busy)
+                    row.changes.set_busy(self.busy or self.analysis_only)
                 row.setFixedWidth(max(80, self.viewport().width() - 12))
                 row.layout().activate()
                 row.group.layout().activate()

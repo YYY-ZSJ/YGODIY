@@ -51,6 +51,14 @@ def _arguments(raw, schema):
     return params
 
 
+def validated_call(operation, raw):
+    try:
+        params = _arguments(raw, operation.parameters)
+        return {"ok": True, "risk": operation.risk, "data": operation.handler(**params)}
+    except (ValueError, TypeError, KeyError, IndexError, RecursionError) as error:
+        return {"ok": False, "error": str(error)}
+
+
 class Operations:
     def __init__(self, app):
         self.app = app
@@ -64,13 +72,13 @@ class Operations:
         mode_ids = [row["id"] for row in card_context.modes(app)]
         uid = {"type": "string", "description": "list_cards 返回的卡片内部编号", "maxLength": 200}
         definitions = (
-            Operation("get_context", "读取当前模式及当前卡的文字快照，不含其他模式数据或卡图。", "read", _schema(), self._context),
+            Operation("get_context", "读取本轮目标卡和当前模式，含候选修改。玩家切卡不改变任务目标。", "read", _schema(), self._context),
             Operation("list_modes", "列出 YGODIY 可浏览的模式及标识。", "read", _schema(), lambda: card_context.modes(app)),
             Operation("describe_fields", "说明当前模式字段的类型、选项、共享影响及编辑器状态范围。", "read", _schema(), self._describe),
             Operation("list_packs", "列出卡包名称、编号和卡数，不返回卡片内容。", "read", _schema(), self._packs),
             Operation("list_cards", "按明确指定的卡包列出卡片内部编号与标题，不读取其他模式字段。", "read",
                       _schema({"pack_index": {"type": "integer", "minimum": 0, "description": "list_packs 的编号；省略表示当前卡包"}}), self._cards),
-            Operation("read_card", "在当前模式读取指定卡片；省略编号读取当前卡。", "read", _schema({"card_uid": uid}), self._read_card),
+            Operation("read_card", "读取卡片的工作版本、脚本来源和测试清单。省略时读取本轮目标，已包括候选修改。", "read", _schema({"card_uid": uid}), self._read_card),
             Operation("switch_mode", "直接浏览指定模式，不修改卡片内容，调用过程会记录。", "browse",
                       _schema({"mode": {"type": "string", "enum": mode_ids}}, ("mode",)), self._switch_mode),
             Operation("select_card", "直接选择指定卡片，可跨卡包浏览；不会修改卡片字段。", "browse", _schema({"card_uid": uid}, ("card_uid",)), self._select_card),
@@ -90,6 +98,8 @@ class Operations:
                 _schema({"effect": {"type": "integer", "minimum": 1, "maximum": 20}, "card_uid": uid,
                          "scenario_id": {"type": "string", "maxLength": 80}}, ("effect",)), self.sandbox.prepare),
         )
+        from .specialist import specialist_tools
+        definitions += specialist_tools(self, uid)
         definitions += self._design(uid) + self._custom_lua(uid) + self._risky(uid)
         self.entries = {op.name: replace(op, modes=tuple(mode_ids)) for op in definitions}
 
@@ -108,17 +118,19 @@ class Operations:
         text = {"type": "string", "maxLength": 1000}
         code = {"type": "string", "maxLength": 20000}
         return (
-            Operation("write_custom_lua", "积木拼不出时才用。kind=statement把处理语句追加到effect_index指定的效果；kind=effect新增或替换一个完整效果，code写在initial_effect里（可用c），helpers写顶层函数（以s.cl_开头）。必须写reason说明积木为什么不行。", "modify",
-                      _schema({"kind": {"type": "string", "enum": ["statement", "effect"]}, "description": dict(text, description="这段代码对应的中文效果文字"),
-                               "code": code, "helpers": code, "reason": text,
+            Operation("write_custom_lua", "仅积木无法表达时使用。effect_index从0开始。effect为完整效果，statement为动作。condition和filter只收一行布尔表达式，不写return。path为槽路径，如0.condition或0.operation.0.cards.0.filter。", "modify",
+                      _schema({"kind": {"type": "string", "enum": ["statement", "effect", "condition", "filter"]},
+                               "description": dict(text, description="对应的中文说明"),
+                               "code": code, "helpers": code, "reason": text, "path": {"type": "string"},
                                "effect_index": {"type": "integer", "minimum": 0, "maximum": 50}, "card_uid": uid},
                               ("kind", "description", "code", "reason")), self.lua.write),
             Operation("write_card_script", "写这张卡的完整Lua脚本，导出和测试都用它，积木不再生成脚本。只在玩家要求写整份脚本，或大部分效果积木都拼不出时用；只差一部分用write_custom_lua。reason写为什么不用积木。", "modify",
                       _schema({"code": {"type": "string", "maxLength": 40000}, "reason": text, "card_uid": uid}, ("code", "reason")), self.lua.write_script),
-            Operation("get_lua_reference", "查 Lua 资料：symbol查接口或常量的参数、含义、本机数值和官方用法（例如Duel.Damage、EFFECT_IMMUNE_EFFECT）；code取一张官方卡的脚本；query搜任意文字。三者只填一个。", "read",
+            Operation("get_lua_reference", "查 Lua 资料：symbol查接口或常量的参数、含义、本机数值和官方用法（例如Duel.Damage、EFFECT_IMMUNE_EFFECT）；code取一张官方卡的脚本；query搜任意文字。三者只填一个，用 next_offset 翻页。", "read",
                       _schema({"symbol": {"type": "string", "maxLength": 100}, "code": {"type": "integer", "minimum": 1, "maximum": 999999999}, "query": {"type": "string", "maxLength": 100},
-                               "limit": {"type": "integer", "minimum": 1, "maximum": 10}}), self.lua.reference),
-            Operation("report_block_gap", "记录积木表达不了的效果，供以后补积木。write_custom_lua已自动记录，不用重复调用。", "read",
+                               "limit": {"type": "integer", "minimum": 1, "maximum": 10},
+                               "offset": {"type": "integer", "minimum": 0, "maximum": 1000000}}), self.lua.reference),
+            Operation("report_block_gap", "记录积木表达不了的效果，供以后补积木。write_custom_lua已自动记录，不用重复调用。", "log",
                       _schema({"text": text, "reason": text, "card_uid": uid}, ("text", "reason")), self.lua.gap),
         )
 
@@ -152,28 +164,27 @@ class Operations:
             Operation("set_card_data", "设置DIY卡的提示文本和效果分类。strings的键是1～16（str1对应aux.Stringid(id,0)），填了就替换积木生成的那一格；category是分类名数组，不填就按积木自动判断。", "modify",
                       _schema({"strings": {"type": "object"}, "category": {"type": "array", "maxItems": 32}, "card_uid": uid}),
                       lambda **p: self.changes.stage("card_data", **p)),
-            Operation("get_effect_blocks", "读取指定卡的 DIY 积木或本请求中的候选树，不包含卡图。", "read", _schema({"card_uid": uid}), self._blocks),
-            Operation("get_block_catalog", "固定前缀已有完整积木文档；还需多个积木细节时用ids列表一次查完，query兼容单个ID。", "read",
+            Operation("get_effect_blocks", "读取工作版本的积木树，path可只读指定节点或槽，例如0.operation.0。", "read", _schema({"card_uid": uid, "path": {"type": "string"}}), self._blocks),
+            Operation("get_block_catalog", "按中文术语、卡文片段或ID检索积木。已知ID请用ids批量查槽位、选项和默认值。", "read",
                       _schema({"ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 60},
                                "query": {"type": "string", "maxLength": 100}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}}), catalog),
         )
 
-    def tools(self):
-        return [entry.tool() for entry in self.entries.values()]
+    def tools(self, *, readonly=False):
+        return [entry.tool() for entry in self.entries.values() if not readonly or entry.risk == "read"]
 
     def execute(self, name, raw):
         operation = self.entries.get(name)
         if operation is None:
             return {"ok": False, "error": "已拒绝：没有这项操作。"}
-        if operation.risk in ("modify", "confirm") and self.changes.current is None:
+        plan = self.changes.current
+        if plan is not None and plan.readonly and operation.risk != "read":
+            return {"ok": False, "error_code": "read_only", "error": "仅分析模式不允许写入、切换、运行或导出。"}
+        if operation.risk != "read" and self.changes.current is None:
             return {"ok": False, "error": "没有当前请求快照，不能修改项目。"}
         if card_context.active_mode(self.app)["id"] not in operation.modes:
             return {"ok": False, "error": "当前模式不支持这项操作。"}
-        try:
-            params = _arguments(raw, operation.parameters)
-            return {"ok": True, "risk": operation.risk, "data": operation.handler(**params)}
-        except (ValueError, TypeError, KeyError, IndexError) as error:
-            return {"ok": False, "error": str(error)}
+        return validated_call(operation, raw)
 
     def _manager(self):
         manager = getattr(self.app, "card_tab_manager", None)
@@ -182,14 +193,27 @@ class Operations:
         return manager
 
     def _context(self):
-        return card_context.snapshot(self.app)
+        return self._read_card() if self.changes.current is not None else card_context.snapshot(self.app)
 
     def _packs(self):
+        plan = self.changes.current
+        if plan:
+            return [dict(index=i, pack_id=key, title=pack.get("title", ""), card_count=len(members),
+                         pending=key not in plan.packs and plan.state == "pending")
+                    for i, (key, pack, members) in enumerate(plan.pack_members())]
         return [{"index": i, "pack_id": self.changes.project.pack_id(pack), "title": pack.get("title", ""), "card_count": len(pack.get("tabs", []))}
                 for i, pack in enumerate(self._manager().packs)]
 
     def _cards(self, pack_index=None):
         manager = self._manager()
+        plan = self.changes.current
+        if plan:
+            for i, (key, _, members) in enumerate(plan.pack_members()):
+                if (key == plan.pack_id if pack_index is None else i == pack_index):
+                    return [dict(card_uid=uid, title=plan.working_document(uid, observe=False)["data"].get("name")
+                                 or plan.cards[uid].get("title", ""), candidate=plan.has_changes(uid))
+                            for uid in members]
+            raise ValueError("没有匹配的卡包，请用 list_packs 明确指定 pack_index。")
         index = manager.current_pack_index if pack_index is None else pack_index
         if not 0 <= index < len(manager.packs):
             raise ValueError("卡包不存在。")
@@ -205,12 +229,17 @@ class Operations:
 
     def _read_card(self, card_uid=None):
         plan = self.changes.current
-        if plan is not None and card_uid is not None and card_uid in plan.cards:
+        if plan is not None:
+            card_uid = card_uid or plan.target
+            document = plan.working_document(card_uid)
             mode = card_context.active_mode(self.app)
-            if mode["id"] not in ("fc", "back", "past"):
-                document = plan.working_document(card_uid)
-                return {"card_uid": card_uid, "mode": mode, "candidate": True, "test_progress": self.sandbox.progress(document, lambda: plan.pack_for(card_uid)),
-                        "fields": self.changes.access.values(document, mode["id"])}
+            if mode["id"] not in ("fc", "back", "past", "guide"):
+                fields = self.changes.access.values(document, mode["id"])
+                return {"card_uid": card_uid, "card_label": fields.get("name") or document.get("title"), "mode": mode,
+                        "candidate": plan.has_changes(card_uid), "fields": fields,
+                        "version": plan.version if plan.changed or not plan.previous_id else plan.version - 1,
+                        **card_context.effect_summary(document),
+                        "test_progress": self.sandbox.progress(document, lambda: plan.pack_for(card_uid))}
         tab = self._find(card_uid)[2] if card_uid else None
         result = card_context.snapshot(self.app, tab)
         target = tab or card_context.current(self.app)[0]
@@ -226,15 +255,23 @@ class Operations:
             raise ValueError("该模式的资源尚未就绪，未能打开。")
         if self.changes.current is not None:
             self.changes.current.observe_mode(mode)
+        if self.changes.current and (not self.changes.current.target or mode in ("fc", "back", "past", "guide")):
+            return {"mode": target, "card_uid": self.changes.current.target}
         return self._context()
 
     def _select_card(self, card_uid):
         pi, ti, tab = self._find(card_uid)
+        plan = self.changes.current
+        if plan and card_uid not in plan.cards:
+            raise ValueError("该卡片在本轮开始后才加入，无法将它设为当前目标。")
         manager = self._manager()
         manager.pack_list.setCurrentRow(pi)
         manager.tab_list.setCurrentRow(ti)
+        if manager._current_tab() is not tab:
+            raise ValueError("卡片选择没有完成，本轮目标保持不变。")
         if self.changes.current is not None:
             self.changes.current.target = card_uid
+            self.changes.current.owner = tab
             self.changes.current.pack_id = self.changes.project.pack_id(manager.packs[pi])
         return {"card_uid": tab.get("_card_uid"), "title": tab.get("title", ""), "mode": card_context.active_mode(self.app)}
 
@@ -257,7 +294,7 @@ class Operations:
     def _describe(self):
         return dict(describe(self.app, card_context.active_mode(self.app)["id"]), mode=card_context.active_mode(self.app))
 
-    def _blocks(self, card_uid=None):
+    def _blocks(self, card_uid=None, path=None):
         from blocks import SCHEMA
         plan = self.changes.current
         if plan is not None:
@@ -268,4 +305,6 @@ class Operations:
         else:
             document = self._find(card_uid)[2] if card_uid else card_context.current(self.app)[0]
             tree = ((document or {}).get("diy") or {}).get("blocks", {"schema": SCHEMA, "effects": []})
-        return copy.deepcopy(tree)
+        from .block_patch import read
+        result = copy.deepcopy(tree)
+        return read(result, path) if path else result

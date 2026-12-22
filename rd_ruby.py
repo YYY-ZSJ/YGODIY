@@ -1,7 +1,4 @@
-"""RD 卡面上的日文注音「[汉字(读音)]」：去掉标记，读音以小字画在汉字上方。
-
-由补丁分片 p35 整理而来。
-"""
+"""RD 卡面上的日文注音「[汉字(读音)]」：去掉标记，读音以小字画在汉字上方。"""
 
 import re
 import traceback
@@ -10,7 +7,6 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QBrush, QFont, QPen, QTextCursor, QTransform
 
 from common import _tab_log
-
 
 _RD_RUBY_PATTERN = re.compile(r"\[([^\[\]()]+?)\(([^()]*?)\)\]")
 # 读音字号相对正文字号（真卡效果栏约 0.42）；种族栏另有更小的比例，见下。
@@ -248,15 +244,10 @@ def _relayout_ruby_if_stale(item):
             pass
 
 
-def _rd_effect_fit_previous_sync_text_adjustments(rd_editor, otcg_editor):
+def _ensure_detail_ruby(rd_editor):
     try:
         item = getattr(rd_editor, "detail_text_item", None)
         if item is not None and getattr(item, "_rd_ruby_ratio", None) != _RD_DETAIL_RUBY_SIZE_RATIO:
             _rd_tag_detail_item(rd_editor)
     except Exception:
-        _tab_log("标记RD种族栏注音样式失败:\n" +traceback.format_exc())
-    return _rd_ruby_previous_sync_text_adjustments(rd_editor, otcg_editor)
-
-
-# 子系统之间互相引用：放在模块末尾导入（此时本模块的定义都已就绪），循环导入也能成立。
-from rd_frame import _rd_ruby_previous_sync_text_adjustments
+        _tab_log("标记RD种族栏注音样式失败:\n" + traceback.format_exc())

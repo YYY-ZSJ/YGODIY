@@ -5,6 +5,16 @@ from .parser import parse
 from .writer import render
 
 
+def make_program(source, code, texts, card_code):
+    """将整份脚本与文字作为一个可编辑的积木，先验证目标卡号绑定。"""
+    program = parse(source, code)
+    render(program, card_code)
+    desc, pdesc, strings = texts
+    program.update(desc=desc, pdesc=pdesc, hints=[{"block": "ls_hint", "index": i, "text": s}
+                                                for i, s in enumerate(strings) if s])
+    return program
+
+
 def program_of(model):
     effects = model.get("effects") or []
     programs = [e for e in effects if e.get("block") == "ls_program"]

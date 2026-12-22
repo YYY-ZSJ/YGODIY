@@ -1,11 +1,8 @@
-"""RD 右栏：按 OCG/TCG 的版式重排，补齐自定种族、灵摆、文字调整、特殊符号等控件。
-
-由补丁分片 p06、p09、p14、p15、p25、p26、p28、p39、p44、p45 整理而来。
-"""
+"""RD 右栏：按 OCG/TCG 的版式重排，补齐自定种族、灵摆、文字调整、特殊符号等控件。"""
 
 import traceback
 
-from PyQt5.QtCore import QTimer, Qt
+from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSlider, QWidget
 
 from common import (
@@ -20,21 +17,51 @@ from common import (
     _text_from,
     _toggle_checked,
 )
-
-
-def _sync_rd_custom_detail(rd_editor, otcg_editor):
-    toggle = getattr(rd_editor, "detail_custom_toggle", None)
-    edit = getattr(rd_editor, "detail_custom_edit", None)
-    if toggle is None or edit is None:
-        return
-    checked = _toggle_checked(getattr(otcg_editor, "detail_custom_toggle", None))
-    if _toggle_checked(toggle) != checked:
-        _set_toggle_checked_silent(toggle, checked)
-    _set_line_text_silent(edit, _text_from(getattr(otcg_editor, "detail_custom_edit", None)))
-    edit.setEnabled(checked)
-    rd_editor._rd_custom_detail_panel.setVisible(
-        _combo_text_from(getattr(otcg_editor, "type_selector", None)) == "怪兽卡"
-    )
+from editors.rd_card import _sync_rd_custom_detail, _sync_rd_pendulum, _sync_rd_pendulum_editor_visibility
+from editors.rd_form import (
+    _RD_OCG_SPACING,
+    _RD_OCG_TOGGLE_SIZE,
+    _rd_ocg_attack_row,
+    _rd_ocg_detail_row,
+    _rd_ocg_fix_pendulum_panel,
+    _rd_ocg_fix_sizes,
+    _rd_ocg_guard_row,
+    _rd_ocg_halves,
+    _rd_ocg_insert_after,
+    _rd_ocg_replace_row,
+    _rd_ocg_set_spacing,
+    _rd_ocg_take_action_buttons,
+    _rd_ocg_upload_row,
+    _rd_ocg_value_label,
+)
+from editors.rd_rows import (
+    _rd_compact_action_grid,
+    _rd_compact_bottom,
+    _rd_fit_detail_row,
+    _rd_layout_apply,
+    _rd_layout_row_containing,
+    _rd_layout_widget_count,
+    _rd_merge_row_widgets_into,
+    _rd_merge_rows_two_column,
+    _rd_root_index_of,
+    _rd_row_layout_for,
+    _rd_shorten_labels,
+)
+from effect_layout import _show_effect_layout_dialog
+from free_text import _ensure_free_text, _open_free_text_editor
+from overframe import _open_rd_overframe_dialog, _rd_apply_overframe_image, _rd_overframe_layers
+from rd_frame import (
+    _RD_TEXT_ADJUST_CONTROLS,
+    _schedule_rd_frame_sync,
+    _sync_rd_text_adjustments,
+    _sync_rd_text_alignments,
+)
+from rd_style import (
+    _open_rd_notation_dialog,
+    _open_rd_text_color_dialog,
+    _open_rd_text_style_dialog,
+    _rd_style_state,
+)
 
 
 def _rd_add_custom_detail_row(rd_editor):
@@ -121,32 +148,12 @@ def _add_rd_text_color_button(rd_widget):
 # ---------------------------------------------------------------------------
 # RD action rows and exact three-section overframe dialog.
 # ---------------------------------------------------------------------------
-def _rd_existing_text_effect_bridge(rd_widget):
-    if getattr(rd_widget, "_rd_effect_layout_bridge", False):
-        return
-    original = getattr(rd_widget, "update_text", None)
-    if not callable(original):
-        return
-
-    def wrapped(*args, **kwargs):
-        result = original(*args, **kwargs)
-        _apply_effect_layout_to_editor(rd_widget)
-        return result
-
-    wrapped._rd_effect_layout_original = original
-    rd_widget.update_text = wrapped
-    rd_widget._rd_effect_layout_bridge = True
-
 
 # RD 文本调整控件的取值范围，与 OCG/TCG 面板保持一致。
 _RD_TEXT_SIZE_MIN = -15
 _RD_TEXT_SIZE_MAX = 20
 _RD_TEXT_WEIGHT_MIN = 0
 _RD_TEXT_WEIGHT_MAX = 15
-_RD_TEXT_ADJUST_CONTROLS = (
-    ("text_size_slider", "text_adjust_btn", "text_sizeable"),
-    ("text_weight_slider", "text_weight_adjust_btn", "text_weightable"),
-)
 _RD_NAME_ALIGN_LABELS = ("居左", "居中", "居右")
 _RD_TEXT_ALIGN_LABELS = ("默认", "居中")
 
@@ -327,243 +334,13 @@ def _install_rd_reference_buttons(rd_widget):
         r.free_text_button = free_button
         _install_rd_text_adjust_controls(r)
         _ensure_free_text(r)
-        _rd_existing_text_effect_bridge(r)
+        r._rd_effect_layout_ready = True
         _rd_style_state(r)
         r._rd_reference_buttons_installed = True
     except Exception:
         _tab_log("创建 RD 参考按钮失败:\n" + traceback.format_exc())
 
 
-_RD_LAYOUT_DELAY_MS = 400
-# 面板构建完成后 RD 右栏的实际行数（去掉那些转发给 OCG 的多余控件后是 16~17 行）。
-# 这个下限只用来挡住「面板还没建完就重排」，不必跟着行数一起涨。
-_RD_LAYOUT_MIN_ROWS = 12
-
-# 目标行序，按特征匹配。labels 用子串匹配；kind="text_edit" 表示效果文本域。
-_RD_ROW_RULES = (
-    {"labels": ("卡名",)},                        # 卡名 / 类型
-    {"labels": ("卡名颜色：",)},                   # 卡名颜色 / 高级选项
-    {"labels": ("上传卡图",)},                    # 上传卡图 / 超框
-    {"labels": ("详细",)},                        # 详细 / 种族 / 召唤方式 / 副类型
-    {"labels": ("类型",)},
-    {"labels": ("属性：",)},                      # 属性
-    {"labels": ("等级", "阶级")},                  # 等级 / 阶级
-    {"labels": ("连接值",)},
-    {"labels": ("攻击",)},                        # 攻击 / 防御 / 极限攻击
-    # 灵摆刻度 + 灵摆效果自成一块，必须排在下面的 text_edit 规则之前，
-    # 否则会被它抢先匹配走。
-    {"labels": ("灵摆刻度",)},                    # 灵摆刻度 / 灵摆效果
-    {"kind": "text_edit"},                       # 效果文本
-    {"labels": ("字号",)},                        # 字号 / 字重 / 卡名对齐 / 效果对齐
-    {"labels": ("卡密",), "need_edit": True},      # 卡密 / 卡包 输入行
-    {"labels": ("防伪",)},                        # 防伪 / 版权
-    {"labels": ("罕贵",)},                        # 罕贵 / 水印
-    {"labels": ("卡包",), "min_toggles": 3},       # 开关行（卡密/卡包/防伪/版权/圆角…）
-    {"labels": ("导出图片",)},                     # 导出图片 / 导出设置
-)
-
-
-def _rd_layout_row_info(item):
-    """提取一行的特征。
-
-    item 既可能是子布局（多数行），也可能是直接控件（效果文本框、底部按钮行），
-    两种都要覆盖，否则这些行会识别不出来、被当成陌生行丢到末尾。
-    """
-    from PyQt5.QtWidgets import QLineEdit, QTextEdit
-
-    texts = []
-    state = {"edit": False, "toggles": 0, "text_edit": False}
-
-    def inspect(widget):
-        if widget is None:
-            return
-        try:
-            texts.append(str(widget.text()))
-        except Exception:
-            pass
-        if isinstance(widget, QTextEdit):
-            state["text_edit"] = True
-        elif isinstance(widget, QLineEdit):
-            state["edit"] = True
-        if hasattr(widget, "is_checked"):
-            state["toggles"] += 1
-
-    def walk(layout):
-        for index in range(layout.count()):
-            child = layout.itemAt(index)
-            if child is None:
-                continue
-            inspect(child.widget())
-            sub = child.layout()
-            if sub is not None:
-                walk(sub)
-
-    if item is None:
-        return texts, state["edit"], state["toggles"], state["text_edit"]
-    sub = item.layout()
-    if sub is not None:
-        walk(sub)
-    else:
-        widget = item.widget()
-        inspect(widget)
-        # 有些行是「带内部布局的 QWidget」（字号面板、样式按钮组），要展开它。
-        inner = widget.layout() if widget is not None else None
-        if inner is not None:
-            walk(inner)
-    return texts, state["edit"], state["toggles"], state["text_edit"]
-
-
-def _rd_layout_row_matches(info, rule):
-    texts, has_edit, toggle_count, has_text_edit = info
-    if rule.get("kind") == "text_edit":
-        return has_text_edit
-    labels = rule.get("labels", ())
-    # 注意是子串匹配：控件文本是「上传卡图(不裁剪)」，规则里只写「上传卡图」。
-    if labels and not any(needle in text for needle in labels for text in texts):
-        return False
-    if rule.get("need_edit") and not has_edit:
-        return False
-    minimum = rule.get("min_toggles")
-    if minimum is not None and toggle_count < minimum:
-        return False
-    return True
-
-
-def _rd_layout_widget_count(layout):
-    """布局子树里的控件总数，用于校验重排没有弄丢控件。"""
-    total = 0
-    for index in range(layout.count()):
-        item = layout.itemAt(index)
-        if item is None:
-            continue
-        if item.widget() is not None:
-            total += 1
-        sub = item.layout()
-        if sub is not None:
-            total += _rd_layout_widget_count(sub)
-    return total
-
-
-def _rd_layout_direct_labels(layout):
-    """该布局「直接」包含的控件文本（不下钻）。"""
-    labels = []
-    if layout is None:
-        return labels
-    for index in range(layout.count()):
-        item = layout.itemAt(index)
-        if item is None:
-            continue
-        widget = item.widget()
-        if widget is None:
-            continue
-        try:
-            labels.append(str(widget.text()))
-        except Exception:
-            continue
-    return labels
-
-
-def _rd_layout_has_label(layout, label_text):
-    if layout is None:
-        return False
-    if any(label_text in label for label in _rd_layout_direct_labels(layout)):
-        return True
-    for index in range(layout.count()):
-        item = layout.itemAt(index)
-        if item is None:
-            continue
-        sub = item.layout()
-        if sub is not None and _rd_layout_has_label(sub, label_text):
-            return True
-    return False
-
-
-def _rd_layout_row_containing(root, label_text):
-    """根布局里哪一行含有该标签（返回行布局本身）。"""
-    for index in range(root.count()):
-        item = root.itemAt(index)
-        if item is None:
-            continue
-        sub = item.layout()
-        if sub is None:
-            continue
-        if _rd_layout_has_label(sub, label_text):
-            return sub
-    return None
-
-
-def _rd_layout_apply(rd_widget):
-    """按 OCG 的行序重排 RD 面板。"""
-    if rd_widget is None or getattr(rd_widget, "_rd_layout_reordered", False):
-        return
-    root = rd_widget.layout()
-    if root is None:
-        return
-    count = root.count()
-    if count < _RD_LAYOUT_MIN_ROWS:
-        _tab_log("RD 面板只有 %d 行，跳过重排" % count)
-        return
-    items = [(index, root.itemAt(index)) for index in range(count)]
-    order = []
-    used = set()
-    for rule in _RD_ROW_RULES:
-        for index, item in items:
-            if index in used or item is None:
-                continue
-            if _rd_layout_row_matches(_rd_layout_row_info(item), rule):
-                order.append(index)
-                used.add(index)
-                break
-    # 没被规则命中的行（RD 专属功能）保持原相对顺序，统一收到末尾
-    order.extend(index for index, _ in items if index not in used)
-
-    before = _rd_layout_widget_count(root)
-    rd_widget._rd_layout_reordered = True
-    # 先把行数记下来：takeAt 会让 count() 递减。
-    taken = [root.takeAt(0) for _ in range(count)]
-    for new_index, source_index in enumerate(order):
-        root.insertItem(new_index, taken[source_index])
-    after = _rd_layout_widget_count(root)
-    _tab_log(
-        "RD 重排：行数 %d，规则命中 %d 行，控件 %d -> %d"
-        % (count, len(used), before, after)
-    )
-    if before != after:
-        _tab_log("RD 重排后控件数不一致，请检查")
-
-
-def _schedule_rd_layout(rd_widget):
-    """RDWidget.init_vis 末尾调用：延后到所有面板都构建完再按 OCG 行序重排一次（兜底，
-    _complete_rd_panel 会先同步做；_rd_layout_reordered 保证只重排一次）。"""
-    try:
-        QTimer.singleShot(_RD_LAYOUT_DELAY_MS, lambda target=rd_widget: _rd_layout_run(target))
-    except Exception:
-        _tab_log("安排 RD 面板重排失败:\n" + traceback.format_exc())
-
-
-def _rd_layout_run(rd_widget):
-    try:
-        _rd_layout_apply(rd_widget)
-    except Exception:
-        _tab_log("重排 RD 面板失败:\n" + traceback.format_exc())
-
-
-_RD_EXTRA_DELAY_MS = 650
-# 详细行下拉的宽度区间。面板实际只有约 771px：
-# 「详细」标签 + 三个下拉要挤在一行，每个超过约 180px 就会把最后一个挤出去。
-_RD_DETAIL_COMBO_MIN_WIDTH = 96
-_RD_DETAIL_COMBO_MAX_WIDTH = 176
-_RD_BOTTOM_MERGE_LABELS = ("超框卡图", "自定义文本")
-
-
-def _rd_row_layout_for(root, label_text):
-    return _rd_layout_row_containing(root, label_text)
-
-
-# 灵摆刻度与灵摆效果是卡片信息（两个版式共享同一张卡），不是版式显示选项。
-# OCG 面板的 LB_level_edit / LB_text_edit 是这两项的存放处，RD 卡面本来就由
-# _sync_rd_pendulum_* 从那里取值绘制；这里只补一个 RD 自己的编辑入口，
-# 写回后立刻刷新 RD 卡面，OCG 面板的显示选项一个都不碰。
 _RD_PENDULUM_DEBOUNCE_MS = 45
 _RD_PENDULUM_LEVEL_WIDTH = 56
 _RD_PENDULUM_TEXT_MIN_HEIGHT = 58
@@ -656,8 +433,7 @@ def _rd_add_pendulum_editor(rd_widget, editor, root):
         _set_line_text_silent(level_source, level_edit.text())
         _set_plain_text_silent(text_source, lb_text.toPlainText())
         is_pendulum = _rd_is_pendulum(rd_widget)
-        _sync_rd_pendulum_scales(rd_widget, editor, is_pendulum)
-        _sync_rd_pendulum_text(rd_widget, editor, is_pendulum)
+        _sync_rd_pendulum(rd_widget, editor, is_pendulum)
 
     timer.timeout.connect(flush)
     level_edit.textChanged.connect(lambda *_: timer.start())
@@ -881,265 +657,7 @@ def _rd_add_detail_extra_selector(rd_widget, editor, root):
     rd_widget.extra_info_selector2 = combo
 
 
-_RD_SHORT_LABELS = (("防伪标志", "防伪"), ("版权文字", "版权"))
-
-
-def _rd_shorten_labels(rd_widget):
-    """把 RD 的两个长标签改成 OCG 的叫法，压紧底部版面。"""
-    from PyQt5.QtWidgets import QLabel
-
-    changed = []
-    for label in rd_widget.findChildren(QLabel):
-        text = str(label.text())
-        for old, new in _RD_SHORT_LABELS:
-            if text == old:
-                label.setText(new)
-                changed.append(old)
-                break
-    if changed:
-        _tab_log("RD 标签压紧：%s" % sorted(set(changed)))
-
-
-def _rd_fit_detail_row(root):
-    """让详细行的下拉能收缩均分宽度。
-
-    RD 原生的下拉是固定宽度（约 198px），面板真实宽度只有 771px 左右，
-    三个下拉加上「详细」标签会超出可视区 —— 最后一个会被裁掉。
-    """
-    from PyQt5.QtWidgets import QComboBox, QSizePolicy
-
-    row = _rd_row_layout_for(root, "详细")
-    if row is None:
-        return
-    combos = []
-    for index in range(row.count()):
-        item = row.itemAt(index)
-        widget = item.widget() if item is not None else None
-        if isinstance(widget, QComboBox):
-            combos.append(widget)
-        elif item is not None and item.layout() is not None:
-            combos.extend(_rd_collect_combos(item.layout()))
-    if len(combos) < 2:
-        return
-    # 行首的「详细」标签也要固定宽度：它默认会吃掉剩余空间（实测被拉到 261px），
-    # 结果四个下拉依然被挤出可视区。
-    from PyQt5.QtWidgets import QLabel, QSizePolicy as _QSP
-
-    for index in range(row.count()):
-        item = row.itemAt(index)
-        widget = item.widget() if item is not None else None
-        if isinstance(widget, QLabel):
-            try:
-                widget.setSizePolicy(_QSP.Fixed, _QSP.Fixed)
-                widget.setFixedWidth(max(24, widget.sizeHint().width()))
-            except Exception:
-                continue
-    for combo in combos:
-        try:
-            # 关键是限死上限：这些下拉原本跟着内容撑到 250px 左右，
-            # 四个加起来远超面板宽度（约 771px），最后一个就被裁掉。
-            # OCG 那边的下拉只有约 123px，所以四个放得下。
-            combo.setMinimumWidth(_RD_DETAIL_COMBO_MIN_WIDTH)
-            combo.setMaximumWidth(_RD_DETAIL_COMBO_MAX_WIDTH)
-            combo.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        except Exception:
-            continue
-    _tab_log("RD 详细行下拉限宽 %d-%d（%d 个）" % (_RD_DETAIL_COMBO_MIN_WIDTH, _RD_DETAIL_COMBO_MAX_WIDTH, len(combos)))
-
-
-def _rd_collect_combos(layout):
-    from PyQt5.QtWidgets import QComboBox
-
-    found = []
-    for index in range(layout.count()):
-        item = layout.itemAt(index)
-        if item is None:
-            continue
-        widget = item.widget()
-        if isinstance(widget, QComboBox):
-            found.append(widget)
-        sub = item.layout()
-        if sub is not None:
-            found.extend(_rd_collect_combos(sub))
-    return found
-
-
-def _rd_take_widgets(layout):
-    """把布局里的控件全部取出（返回控件列表），布局随之变空。"""
-    widgets = []
-    while layout.count():
-        item = layout.takeAt(0)
-        if item is None:
-            continue
-        widget = item.widget()
-        if widget is not None:
-            widgets.append(widget)
-            continue
-        sub = item.layout()
-        if sub is not None:
-            widgets.extend(_rd_take_widgets(sub))
-    return widgets
-
-
-def _rd_root_index_of(root, layout):
-    for index in range(root.count()):
-        item = root.itemAt(index)
-        if item is not None and item.layout() is layout:
-            return index
-    return None
-
-
-def _rd_merge_rows_two_column(root, top_label, bottom_label):
-    """把两行合并成 OCG 那种「左右两栏、每栏两组」的一行。
-
-    做法是取出两行的控件、删掉旧行、再新建一行装上：
-    直接在被掏空的旧行上继续 addLayout 会嵌套出错（实测标签错位、下拉全丢）。
-    """
-    top = _rd_row_layout_for(root, top_label)
-    bottom = _rd_row_layout_for(root, bottom_label)
-    if top is None or bottom is None or top is bottom:
-        return False
-    top_index = _rd_root_index_of(root, top)
-    bottom_index = _rd_root_index_of(root, bottom)
-    if top_index is None or bottom_index is None:
-        return False
-    top_widgets = _rd_take_widgets(top)
-    bottom_widgets = _rd_take_widgets(bottom)
-    for layout in (top, bottom, bottom):
-        pass
-    # 删掉旧的两行（先删下标大的，避免位移）
-    for index in sorted((top_index, bottom_index), reverse=True):
-        root.takeAt(index)
-    row = QHBoxLayout()
-    row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(4)
-    left = QHBoxLayout()
-    left.setContentsMargins(0, 0, 0, 0)
-    left.setSpacing(4)
-    right = QHBoxLayout()
-    right.setContentsMargins(0, 0, 0, 0)
-    right.setSpacing(4)
-    for widget in top_widgets:
-        left.addWidget(widget)
-    for widget in bottom_widgets:
-        right.addWidget(widget)
-    row.addLayout(left, 1)
-    row.addLayout(right, 1)
-    root.insertLayout(min(top_index, bottom_index), row)
-    for widget in top_widgets + bottom_widgets:
-        try:
-            widget.show()
-        except Exception:
-            continue
-    _tab_log("RD 合并「%s」+「%s」为一行（两栏）" % (top_label, bottom_label))
-    return True
-
-
-def _rd_merge_row_widgets_into(root, host_label, source_label):
-    """把 source_label 那一行的控件平铺并入 host_label 行，删掉空出来的行。
-
-    用于把「自定义文本」并到「导出图片 / 导出设置」那一行，底部因此再省一行。
-    source 既可能是装着多个控件的子布局，也可能是直接挂在根布局上的单个按钮
-    （「自定义文本」就是后者，只按标签找子布局会漏掉它）。
-    """
-    host = _rd_row_layout_for(root, host_label)
-    source = _rd_row_layout_for(root, source_label)
-    if host is None or source is None or host is source:
-        return False
-    source_index = _rd_root_index_of(root, source)
-    if source_index is None:
-        return False
-    widgets = _rd_take_widgets(source)
-    if not widgets:
-        return False
-    root.takeAt(source_index)
-    for widget in widgets:
-        host.addWidget(widget)
-        try:
-            widget.show()
-        except Exception:
-            continue
-    _tab_log("RD 并入「%s」到「%s」行" % (source_label, host_label))
-    return True
-
-
-def _rd_compact_action_grid(rd_widget):
-    """把 p15 那个 2 行 x 2 列的按钮组压成 1 行 4 列。
-
-    那四个按钮（文字样式/效果排版/文本颜色/一键注音）在宽度足够时排一行即可，
-    排成两行会让底部比 OCG 高出两行。
-    """
-    from PyQt5.QtWidgets import QGridLayout, QPushButton, QWidget
-
-    wanted = ("文字样式", "效果排版", "文本颜色", "一键注音")
-    for child in rd_widget.findChildren(QWidget):
-        grid = child.layout()
-        if not isinstance(grid, QGridLayout) or grid.count() != 4:
-            continue
-        buttons = []
-        for index in range(grid.count()):
-            item = grid.itemAt(index)
-            button = item.widget() if item is not None else None
-            if not isinstance(button, QPushButton) or str(button.text()) not in wanted:
-                buttons = []
-                break
-            buttons.append(button)
-        if len(buttons) != 4:
-            continue
-        for button in buttons:
-            grid.removeWidget(button)
-        for column, button in enumerate(buttons):
-            grid.addWidget(button, 0, column)
-        child.setMinimumHeight(34)
-        _tab_log("RD 按钮组压缩为 1 行：%s" % [str(b.text()) for b in buttons])
-        return
-
-
-def _rd_compact_bottom(root, rd_widget):
-    """把 RD 独有的散按钮并成一行，别让底部比 OCG 臃肿太多。"""
-    from PyQt5.QtWidgets import QPushButton
-
-    rows = []
-    for index in range(root.count()):
-        item = root.itemAt(index)
-        if item is None:
-            continue
-        widget = item.widget()
-        if isinstance(widget, QPushButton) and str(widget.text()) in _RD_BOTTOM_MERGE_LABELS:
-            rows.append(index)
-    if len(rows) < 2:
-        return
-    # 复用原按钮本身，不要新建：新建会让界面上出现两个同名按钮。
-    buttons = []
-    for index in reversed(rows):
-        item = root.takeAt(index)
-        if item is not None and item.widget() is not None:
-            buttons.append(item.widget())
-    buttons.reverse()
-    # 面板别处已有的同名按钮不在这里重复放
-    elsewhere = set()
-    for other in rd_widget.findChildren(QPushButton):
-        if other not in buttons:
-            elsewhere.add(str(other.text()))
-    row = QHBoxLayout()
-    row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(4)
-    merged = []
-    seen = set()
-    for widget in buttons:
-        label = str(widget.text())
-        if label in seen or label in elsewhere:
-            widget.setParent(None)
-            widget.deleteLater()
-            continue
-        seen.add(label)
-        row.addWidget(widget)
-        merged.append(label)
-    root.insertLayout(min(rows[0], root.count()), row)
-    _tab_log("RD 底部合并按钮：%s" % merged)
-
-
-def _rd_apply_completeness_before_ocg_style(rd_widget):
+def _add_rd_controls(rd_widget):
     root = rd_widget.layout() if rd_widget is not None else None
     if root is None:
         return
@@ -1164,264 +682,9 @@ def _rd_apply_completeness_before_ocg_style(rd_widget):
     _sync_rd_pendulum_editor_visibility(rd_widget, _rd_is_pendulum(rd_widget))
 
 
-def _sync_rd_pendulum_editor_visibility(rd_widget, is_pendulum):
-    """只有灵摆卡才显示灵摆刻度 / 灵摆效果这一块。"""
-    panel = getattr(rd_widget, "_rd_pendulum_editor_panel", None)
-    if panel is None:
-        return
-    try:
-        panel.setVisible(bool(is_pendulum))
-    except Exception:
-        pass
-
-
-def _rd_refresh_pendulum_editor(rd_widget, editor, is_pendulum):
-    """把数据里的灵摆刻度 / 灵摆效果刷到 RD 面板的输入框上。
-
-    切卡时必须做：否则输入框里留着上一张卡的刻度，用户一改就写到新卡上了。
-    输入框有焦点时跳过，免得冲掉用户正在敲的内容。
-    """
-    _sync_rd_pendulum_editor_visibility(rd_widget, is_pendulum)
-    level_edit = getattr(rd_widget, "LB_level_edit", None)
-    lb_text = getattr(rd_widget, "LB_text_edit", None)
-    if level_edit is None or lb_text is None:
-        return
-    try:
-        if level_edit.hasFocus() or lb_text.hasFocus():
-            return
-    except Exception:
-        return
-    _set_line_text_silent(level_edit, _text_from(getattr(editor, "LB_level_edit", None), ""))
-    _set_plain_text_silent(lb_text, _plain_text_from(getattr(editor, "LB_text_edit", None)))
-
-
-def _sync_rd_pendulum_scales(rd_editor, otcg_editor, is_pendulum):
-    _rd_sync_pendulum_scales_inner(rd_editor, otcg_editor, is_pendulum)
-    _rd_refresh_pendulum_editor(rd_editor, otcg_editor, is_pendulum)
-
-
-def _sync_rd_pendulum_text(rd_editor, otcg_editor, is_pendulum):
-    _rd_sync_pendulum_text_inner(rd_editor, otcg_editor, is_pendulum)
-    _rd_refresh_pendulum_editor(rd_editor, otcg_editor, is_pendulum)
-
-
-def _rd_finalize_panel(rd_widget):
-    """RD 面板刚由 init_vis 建完、尚未显示时，当场完成 p25 重排与本分片的补齐。
-
-    RD 面板是首次切到 RD 模式时才构建的；原先这两步只靠 400/650ms 定时器，
-    切换后会先画出原版布局再跳成新布局。这里同步做掉，定时器只作兜底。
-    """
-    for step in ("_rd_layout_apply", "_rd_apply_completeness"):
-        func = globals().get(step)
-        if func is None:
-            continue
-        try:
-            func(rd_widget)
-        except Exception:
-            _tab_log("RD 面板即时整理失败（%s）:\n%s" % (step, traceback.format_exc()))
-
-
-def _complete_rd_panel(rd_widget):
-    """RDWidget.init_vis 末尾调用：当场完成重排与补齐，定时器再兜底补一次（两步都有幂等标记）。"""
-    _rd_finalize_panel(rd_widget)
-    try:
-        QTimer.singleShot(_RD_EXTRA_DELAY_MS, lambda target=rd_widget: _rd_apply_completeness(target))
-    except Exception:
-        _tab_log("安排 RD 面板补齐失败:\n" + traceback.format_exc())
-
-
-_RD_OCG_SPACING = 7
-_RD_OCG_HALF_STRETCH = 4
-_RD_OCG_GAP_STRETCH = 1
-_RD_OCG_TOGGLE_SIZE = (42, 20)
-_RD_OCG_ATTRIBUTE_SIZE = (35, 25)
-_RD_OCG_PENDULUM_TEXT_HEIGHT = 120
-_RD_OCG_LIMIT_EDIT_WIDTH = 60
-
-
-def _rd_ocg_hbox():
-    from PyQt5.QtWidgets import QHBoxLayout
-
-    box = QHBoxLayout()
-    box.setContentsMargins(0, 0, 0, 0)
-    box.setSpacing(_RD_OCG_SPACING)
-    return box
-
-
-def _rd_ocg_halves(left_widgets, right_widgets, tail_widgets=(), even=False):
-    """OCG 的典型行：左半栏 + 弹性间隔 + 右半栏（+ 行尾控件）。
-
-    even=True 时半栏内的控件按 1:1 均分（OCG 的「标签 + 下拉」都是对半分）。
-    元素也可以是一个布局（防伪行的半栏里还嵌着两组「标签 + 下拉」）。
-    """
-    from PyQt5.QtWidgets import QLayout
-
-    row = _rd_ocg_hbox()
-    for index, widgets in enumerate((left_widgets, right_widgets)):
-        half = _rd_ocg_hbox()
-        for widget in widgets:
-            if isinstance(widget, QLayout):
-                half.addLayout(widget, 1 if even else 0)
-            else:
-                if even:
-                    _rd_ocg_ignore_hint(widget)
-                half.addWidget(widget, 1 if even else 0)
-        if not widgets:
-            half.addStretch(1)
-        row.addLayout(half, _RD_OCG_HALF_STRETCH)
-        if index == 0:
-            row.addStretch(_RD_OCG_GAP_STRETCH)
-    for widget in tail_widgets:
-        row.addWidget(widget)
-    return row
-
-
-def _rd_ocg_ignore_hint(widget):
-    """宽度只按拉伸系数分配（不理会控件自身的 sizeHint），才能像 OCG 那样等分。"""
-    from PyQt5.QtWidgets import QSizePolicy
-
-    try:
-        widget.setMinimumWidth(0)
-        widget.setMaximumWidth(16777215)
-        widget.setSizePolicy(QSizePolicy.Ignored, widget.sizePolicy().verticalPolicy())
-    except Exception:
-        pass
-
-
-def _rd_ocg_pair(label, field):
-    box = _rd_ocg_hbox()
-    for widget in (label, field):
-        _rd_ocg_ignore_hint(widget)
-        box.addWidget(widget, 1)
-    return box
-
-
-def _rd_ocg_text(widget):
-    try:
-        return str(widget.text())
-    except Exception:
-        return ""
-
-
-def _rd_ocg_find(widgets, text=None, kind=None):
-    for widget in widgets:
-        if kind is not None and not isinstance(widget, kind):
-            continue
-        if text is not None and _rd_ocg_text(widget) != text:
-            continue
-        return widget
-    return None
-
-
-def _rd_ocg_replace_row(root, label_text, builder):
-    """取出含 label_text 的那一行的全部控件，交给 builder 装成新行，放回原位置。
-
-    builder 返回 None 表示不认识这一行的内容：此时按原顺序平铺放回，不丢控件。
-    """
-    row = _rd_layout_row_containing(root, label_text)
-    if row is None:
-        return False
-    index = _rd_root_index_of(root, row)
-    if index is None:
-        return False
-    widgets = _rd_take_widgets(row)
-    root.takeAt(index)
-    new_row = None
-    try:
-        new_row = builder(widgets)
-    except Exception:
-        _tab_log("RD 按 OCG 重排「%s」行失败:\n%s" % (label_text, traceback.format_exc()))
-    if new_row is None:
-        new_row = _rd_ocg_hbox()
-        for widget in widgets:
-            new_row.addWidget(widget)
-    root.insertLayout(index, new_row)
-    return True
-
-
-def _rd_ocg_upload_row(widgets):
-    """上传卡图(不裁剪) 上传卡图(裁剪) | 超框卡图 [开关] 超框设置"""
-    from PyQt5.QtWidgets import QPushButton
-
-    uploads = [w for w in widgets if isinstance(w, QPushButton) and "上传卡图" in _rd_ocg_text(w)]
-    rest = [w for w in widgets if w not in uploads]
-    if len(uploads) != 2:
-        return None
-    label = _rd_ocg_find(rest, "超框卡图")
-    if label is not None:
-        label.setFixedWidth(60)
-    row = _rd_ocg_hbox()
-    left = _rd_ocg_hbox()
-    for widget in uploads:
-        left.addWidget(widget)
-    right = _rd_ocg_hbox()
-    for widget in rest:
-        right.addWidget(widget)
-    row.addLayout(left, 1)
-    row.addLayout(right, 1)
-    return row
-
-
-def _rd_ocg_detail_row(widgets):
-    """详细 + 4 个下拉，五格等宽（OCG 是 154/155 交替）。"""
-    row = _rd_ocg_hbox()
-    for widget in widgets:
-        _rd_ocg_ignore_hint(widget)
-        row.addWidget(widget, 1)
-    return row
-
-
-def _rd_ocg_attack_row(widgets):
-    """攻击 [  ] (5) 防御 [  ] (5) 极限攻击 [开关][数值]，与 OCG 的 35:5:35:5 一致。"""
-    from PyQt5.QtWidgets import QLabel, QLineEdit
-
-    labels = [w for w in widgets if isinstance(w, QLabel)]
-    edits = [w for w in widgets if isinstance(w, QLineEdit)]
-    if len(labels) < 2 or len(edits) < 2:
-        return None
-    row = _rd_ocg_hbox()
-    for index in range(2):
-        pair = _rd_ocg_hbox()
-        pair.addWidget(labels[index])
-        pair.addWidget(edits[index])
-        row.addLayout(pair, 35)
-        row.addStretch(5)
-    used = set(labels[:2] + edits[:2])
-    tail = _rd_ocg_hbox()
-    for widget in widgets:
-        if widget in used:
-            continue
-        if isinstance(widget, QLineEdit):
-            widget.setFixedWidth(_RD_OCG_LIMIT_EDIT_WIDTH)
-        tail.addWidget(widget)
-    row.addLayout(tail, 0)
-    return row
-
-
-def _rd_ocg_guard_row(widgets):
-    """防伪 [ ] 版权 [ ] (间隔) 罕贵 [ ] 水印 [ ]，四组标签/下拉各占 1:1。"""
-    from PyQt5.QtWidgets import QComboBox, QLabel
-
-    labels = [w for w in widgets if isinstance(w, QLabel)]
-    combos = [w for w in widgets if isinstance(w, QComboBox)]
-    if len(labels) != 4 or len(combos) != 4:
-        return None
-    pairs = [_rd_ocg_pair(labels[i], combos[i]) for i in range(4)]
-    return _rd_ocg_halves(pairs[:2], pairs[2:])
-
-
-def _rd_ocg_value_label(rd_widget, slider):
-    """OCG 的字号/字重后面跟着当前数值，RD 补一个只读标签。"""
-    from PyQt5.QtWidgets import QLabel
-
-    label = QLabel(str(slider.value()), rd_widget)
-    label.setFixedWidth(24)
-    slider.valueChanged.connect(lambda value, _label=label: _label.setText(str(value)))
-    return label
-
-
 def _rd_ocg_text_adjust_toggle(rd_widget, slider_name, toggle_name):
-    from customComponents import HollowHandleStyle, ToggleButton
+    from customComponents import ToggleButton
+    from editors.output_dialogs import HollowHandleStyle
 
     otcg_editor = rd_widget.parent_app.otcg_widget
     source = getattr(otcg_editor, toggle_name)
@@ -1444,7 +707,7 @@ def _rd_ocg_text_adjust_toggle(rd_widget, slider_name, toggle_name):
 
 
 def _rd_ocg_split_text_adjust(rd_widget, root):
-    """把 p15 的 2x4 网格拆成 OCG 的两行：字号/字重 一行，卡名/效果对齐 一行。
+    """把 文字调整的 2×4 网格拆成 OCG 的两行：字号/字重 一行，卡名/效果对齐 一行。
 
     返回对齐行（由调用方插到卡密行之后），失败返回 None。
     """
@@ -1503,102 +766,6 @@ def _rd_ocg_split_text_adjust(rd_widget, root):
     return align_row
 
 
-def _rd_ocg_take_action_buttons(rd_widget, root):
-    """拆掉 p15 的样式按钮组：效果排版去对齐行，其余三个单独成一行。"""
-    names = ("text_style_button", "rd_text_color_button", "notation_button")
-    buttons = [getattr(rd_widget, name, None) for name in names]
-    if any(button is None for button in buttons):
-        return None
-    holder = buttons[0].parentWidget()
-    index = None
-    for position in range(root.count()):
-        item = root.itemAt(position)
-        if item is not None and item.widget() is holder and holder is not rd_widget:
-            index = position
-            break
-    if index is None:
-        return None
-    root.takeAt(index)
-    row = _rd_ocg_hbox()
-    for button in buttons:
-        button.setMinimumHeight(0)
-        row.addWidget(button, 1)
-    for button in buttons:
-        button.show()
-    effect_button = getattr(rd_widget, "effect_layout_button", None)
-    if effect_button is not None:
-        effect_button.setMinimumHeight(0)
-    holder.hide()
-    return row
-
-
-def _rd_ocg_fix_pendulum_panel(rd_widget):
-    """灵摆刻度占左半栏、灵摆效果固定 120 高，与 OCG 一致。"""
-    from PyQt5.QtWidgets import QSizePolicy
-
-    panel = getattr(rd_widget, "_rd_pendulum_editor_panel", None)
-    level_edit = getattr(rd_widget, "LB_level_edit", None)
-    lb_text = getattr(rd_widget, "LB_text_edit", None)
-    box = panel.layout() if panel is not None else None
-    if box is None or level_edit is None or lb_text is None:
-        return
-    first = box.itemAt(0)
-    old_row = first.layout() if first is not None else None
-    if old_row is None:
-        return
-    widgets = _rd_take_widgets(old_row)
-    box.takeAt(0)
-    label = _rd_ocg_find(widgets, "灵摆刻度")
-    level_edit.setMinimumWidth(0)
-    level_edit.setMaximumWidth(16777215)
-    left = [w for w in (label, level_edit) if w is not None]
-    box.insertLayout(0, _rd_ocg_halves(left, []))
-    box.setSpacing(_RD_OCG_SPACING)
-    lb_text.setMinimumHeight(_RD_OCG_PENDULUM_TEXT_HEIGHT)
-    lb_text.setMaximumHeight(_RD_OCG_PENDULUM_TEXT_HEIGHT)
-    panel.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-
-
-def _rd_ocg_fix_sizes(rd_widget):
-    for widget in rd_widget.findChildren(QWidget):
-        name = type(widget).__name__
-        try:
-            if name == "ToggleButton":
-                widget.setFixedSize(*_RD_OCG_TOGGLE_SIZE)
-            elif name == "AttributeButton":
-                widget.setFixedSize(*_RD_OCG_ATTRIBUTE_SIZE)
-        except Exception:
-            continue
-
-
-def _rd_ocg_set_spacing(layout):
-    """RD 原生布局的 spacing 是 -1（实际为 0），统一成 OCG 的 7。"""
-    if layout is None:
-        return
-    try:
-        layout.setSpacing(_RD_OCG_SPACING)
-    except Exception:
-        return
-    for index in range(layout.count()):
-        item = layout.itemAt(index)
-        if item is None:
-            continue
-        sub = item.layout()
-        if sub is not None:
-            _rd_ocg_set_spacing(sub)
-            continue
-        widget = item.widget()
-        # 只下钻普通容器（灵摆编辑区之类），别动自定义控件的内部布局。
-        if widget is not None and type(widget) is QWidget:
-            _rd_ocg_set_spacing(widget.layout())
-
-
-def _rd_ocg_insert_after(root, anchor_label, row):
-    anchor = _rd_layout_row_containing(root, anchor_label)
-    index = _rd_root_index_of(root, anchor) if anchor is not None else None
-    root.insertLayout(root.count() - 1 if index is None else index + 1, row)
-
-
 def _rd_apply_ocg_style(rd_widget):
     root = rd_widget.layout() if rd_widget is not None else None
     if root is None or getattr(rd_widget, "_rd_ocg_style_done", False):
@@ -1622,14 +789,6 @@ def _rd_apply_ocg_style(rd_widget):
     _rd_ocg_set_spacing(root)
     after = _rd_layout_widget_count(root)
     _tab_log("RD 按 OCG 版式重排完成：控件 %d -> %d" % (before, after))
-
-
-def _rd_apply_completeness_before_language_row(rd_widget):
-    _rd_apply_completeness_before_ocg_style(rd_widget)
-    try:
-        _rd_apply_ocg_style(rd_widget)
-    except Exception:
-        _tab_log("RD 按 OCG 版式重排失败:\n" + traceback.format_exc())
 
 
 def _rd_move_language_row(rd_widget):
@@ -1657,14 +816,6 @@ def _rd_move_language_row(rd_widget):
     bar.setVisible(visible)
     rd_widget._rd_language_row_moved = True
     _tab_log("RD 语言行已移到卡名行下面")
-
-
-def _rd_apply_completeness_before_name_color(rd_widget):
-    _rd_apply_completeness_before_language_row(rd_widget)
-    try:
-        _rd_move_language_row(rd_widget)
-    except Exception:
-        _tab_log("移动 RD 语言行失败:\n" + traceback.format_exc())
 
 
 _NAME_COLOR_ADVANCED_TEXT = "高级"
@@ -1718,37 +869,12 @@ def _move_name_color_advanced(editor):
     editor._name_color_advanced_moved = True
 
 
-def _rd_apply_completeness_before_symbols(rd_widget):
-    _rd_apply_completeness_before_name_color(rd_widget)
-    try:
-        _move_name_color_advanced(rd_widget)
-    except Exception:
-        _tab_log("调整 RD 卡名颜色行失败:\n" + traceback.format_exc())
-
-
-def _rd_apply_completeness(rd_widget):
-    # RD 面板要等它自己的行重排（p25/p28）完成才装
-    _rd_apply_completeness_before_symbols(rd_widget)
-    try:
-        _install_symbol_bar(rd_widget, "text_input", ("LB_text_edit",))
-    except Exception:
-        _tab_log("安装 RD 特殊符号按钮失败:\n" + traceback.format_exc())
-
-
-# 子系统之间互相引用：放在模块末尾导入（此时本模块的定义都已就绪），循环导入也能成立。
-from effect_layout import _apply_effect_layout_to_editor, _show_effect_layout_dialog
-from rd_frame import (
-    _rd_sync_pendulum_scales_inner,
-    _rd_sync_pendulum_text_inner,
-    _schedule_rd_frame_sync,
-    _sync_rd_text_adjustments,
-    _sync_rd_text_alignments,
-)
-from rd_style import (
-    _open_rd_notation_dialog,
-    _open_rd_text_color_dialog,
-    _open_rd_text_style_dialog,
-    _rd_style_state,
-)
-from overframe import _open_rd_overframe_dialog, _rd_apply_overframe_image, _rd_overframe_layers
-from free_text import _ensure_free_text, _open_free_text_editor
+def _complete_rd_panel(rd_widget):
+    """面板建好先排行，再补共享控件。每个步骤在首次呈现前同步执行。"""
+    for step in (_install_rd_reference_buttons, _rd_layout_apply, _add_rd_controls, _rd_apply_ocg_style, _rd_move_language_row,
+                 _move_name_color_advanced):
+        try:
+            step(rd_widget)
+        except Exception:
+            _tab_log("RD 面板整理失败（%s）:\n%s" % (step.__name__, traceback.format_exc()))
+    _install_symbol_bar(rd_widget, "text_input", ("LB_text_edit",))

@@ -3,11 +3,12 @@
 由补丁分片 p14、p15、p16 整理而来。
 """
 
-from PyQt5.QtCore import QEvent, QObject, QPoint, QTimer, Qt
+from PyQt5.QtCore import QEvent, QObject, QPoint, Qt, QTimer
 from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import QApplication, QMenu
 
 from common import _RARE_FRONT_Z, _widget_scene
+from editors.ocg_layers import _configure_otcg_layer_stack
 from utils import runtime_resource_path
 
 
@@ -338,7 +339,3 @@ def _install_rarity_popup_position(combo):
         combo._rarity_popup_position_timer = popup_timer
     except Exception:
         pass
-
-
-# 子系统之间互相引用：放在模块末尾导入（此时本模块的定义都已就绪），循环导入也能成立。
-from overframe import _configure_otcg_layer_stack

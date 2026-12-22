@@ -31,20 +31,36 @@ class ChangeCoordinator(QObject):
         self.bind_record(history.session(tab))
 
     def bind_record(self, record):
+        reports = {}
         for message in record.get("messages", []):
-            if message.get("changes"):
-                message["changes"]["available"] = message["changes"]["id"] in self.book.plans
+            report = message.get("changes") or {}
+            plan_id = report.get("id") or (message.get("continuation") or {}).get("plan_id")
+            if message.get("draft") and plan_id and plan_id not in self.book.plans:
+                try:
+                    self.book.recover(message, reports)
+                except (ValueError, TypeError, KeyError, IndexError) as error:
+                    message["note"] = "保留旧预览，未恢复修改：" + str(error)
+                    if "verification" in message:
+                        from .evidence_scope import mark_stale
+                        message["verification"] = mark_stale(message["verification"])
+            if report:
+                reports[plan_id] = report
+                report["available"] = plan_id in self.book.plans
+
+    def _can_change(self, uid):
+        return (self.controller.worker is None and uid in self.book.plans
+                and not (self.controller.record or {}).get("analysis_only"))
 
     def apply(self, uid):
-        if self.controller.worker is None and uid in self.book.plans:
+        if self._can_change(uid):
             self.book.apply(uid)
 
     def reject(self, uid):
-        if self.controller.worker is None and uid in self.book.plans:
+        if self._can_change(uid):
             self.book.reject(uid)
 
     def undo(self, uid):
-        if self.controller.worker is not None or uid not in self.book.plans:
+        if not self._can_change(uid):
             return
         reviewed = self.book.undo_review(uid)
         if not reviewed["conflicts"]:
@@ -82,7 +98,7 @@ class ChangeCoordinator(QObject):
         actions = ChangeCard(dialog)
         actions.target_requested.connect(self.controller.sessions.jump)
         actions.set_report(plan.report())
-        actions.set_busy(self.controller.worker is not None)
+        actions.set_busy(not self._can_change(uid))
         actions.details.hide()
         def execute(key, callback):
             callback(key)

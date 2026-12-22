@@ -428,9 +428,9 @@ def _trigger_search_page_button(dialog, source_attr, method_name):
 
 def _open_manager_advanced_search(manager, target):
     try:
-        import customComponents
+        from editors.name_search import NameSearchDialog
 
-        search_dialog = customComponents.NameSearchDialog("", manager.editor)
+        search_dialog = NameSearchDialog("", manager.editor)
         if target == "card":
             search_dialog._card_tab_manager = manager
         advanced_dialog = _AdvancedSearchDialog(search_dialog, manager, target)

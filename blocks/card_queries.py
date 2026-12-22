@@ -16,6 +16,8 @@ CAPABILITIES = {
     "target": ("能成为这个效果的对象", "c:IsCanBeEffectTarget(e)"),
     "position": ("能改变表示形式", "c:IsCanChangePosition()"),
     "control": ("能转移控制权", "c:IsAbleToChangeControler()"),
+    "extra_monster": ("属于额外卡组怪兽", "c:IsExtraDeckMonster()"),
+    "summonable": ("可以通常召唤或盖放的怪兽", "c:IsSummonableCard()"),
 }
 CARD_VALUES = {
     "announced_attacks": ("本回合攻击宣言次数", "GetAttackAnnouncedCount"),
@@ -30,6 +32,9 @@ CARD_STATES = {
     "disabled": ("处于效果无效状态", "c:IsDisabled()"),
     "in_battle": ("仍与本次战斗有关联", "c:IsRelateToBattle()"),
     "special_this_turn": ("在本回合特殊召唤过", "c:IsStatus(STATUS_SPSUMMON_TURN)"),
+    "ready": ("效果已生效且不处于移动或召唤途中", "c:IsStatus(STATUS_EFFECT_ENABLED)"),
+    "attack_canceled": ("本次攻击已被取消", "c:IsStatus(STATUS_ATTACK_CANCELED)"),
+    "hidden_hand": ("加入手卡时无需确认", "c:IsStatus(STATUS_TO_HAND_WITHOUT_CONFIRM)"),
     "leaving": ("已经确定要离场", "c:IsStatus(STATUS_LEAVE_CONFIRMED)"),
 }
 PREVIOUS_VALUES = {

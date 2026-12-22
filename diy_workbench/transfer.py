@@ -79,6 +79,7 @@ def _new_tab(title, data, diy, image, media, assets, default_data):
     uid = uuid.uuid4().hex
     merged = copy.deepcopy(default_data)
     merged.pop("_search_card_id", None)
+    merged.pop("cdb_original", None)
     merged.update(data)
     merged.pop("image", None)
     merged.pop("_image_ref", None)

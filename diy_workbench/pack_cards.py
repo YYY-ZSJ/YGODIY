@@ -3,21 +3,18 @@
 from functools import lru_cache
 from itertools import chain
 
+from blocks import CUSTOM_BLOCKS
 from ygopack import cardinfo
+from ygopack.cardinfo import thin_card
 
 from . import store
 
 
-DUEL_FIELDS = ("name", "cardpass", "card_type", "effect_text", "call_way", "extra1", "extra2", "level", "rank",
-               "race", "attribute", "ATK", "DEF", "lb_text", "lb_level", "link_status", "mt_type")
-
-
-def thin_card(tab):
-    data = tab.get("data") or {}
-    diy = tab.get("diy") or {}
-    return {"_card_uid": tab.get("_card_uid"),
-            "data": {k: data[k] for k in DUEL_FIELDS if k in data},
-            "diy": {k: diy[k] for k in ("blocks", "effect", "script", "design_text", "setcodes", "alias", "alias_mode") if k in diy}}
+def check_inputs(tab, pack):
+    """加载检查也依赖本包衍生物，只取脚本实际引用的资源。"""
+    from sandbox.test_data import digest, revision
+    inputs = with_inputs(tab, pack, [{}]).get("_pack_inputs", {})
+    return digest([revision(tab), inputs]), inputs
 
 
 def resources(pack, include_unnumbered=False):
@@ -101,7 +98,7 @@ def script_token_ids(document):
             result.update(codes)
             continue
         for node in walk(effect):
-            if node["block"] in ("raw", "custom_effect"):
+            if node["block"] in CUSTOM_BLOCKS:
                 codes = _lua_ids((node.get("lua") or "") + "\n" + (node.get("helpers") or ""))
                 if codes is None:
                     return None

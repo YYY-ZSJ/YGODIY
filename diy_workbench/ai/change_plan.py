@@ -29,7 +29,10 @@ def block_feedback(document):
         for index, effect in enumerate((result.model or {}).get("effects", [])):
             if effect.get("block") == "effect" and effect.get("event") == "to_grave":
                 warnings.append({"level": "语义差异", "message": "effects[%d]使用了送墓时机。原文要求作为融合素材时，可选 be_material，用 event_reason 精确匹配 fusion，并检查这张卡在墓地且自身的原因不含 return。" % index})
-    return {"reading": reading.strip(), "warnings": warnings, "compiled": result.error is None}
+    from .effect_check import differences
+    proposals = differences(document)
+    warnings.extend({"level": "语义差异", "message": f'{p["path"]} · {p["reason"]}，请核对原文。'} for p in proposals)
+    return {"reading": reading.strip(), "warnings": warnings, "repairs": proposals, "compiled": result.error is None and not any(level == "错误" for level, _ in result.issues)}
 
 
 def _feedback_text(feedback):
@@ -42,12 +45,14 @@ def block_reading(document):
 
 
 class ChangePlan:
-    def __init__(self, project, access, owner, answer, mode, auto):
+    def __init__(self, project, access, owner, answer, mode, auto, *, readonly=False):
         self.id = uuid.uuid4().hex
         self.project, self.access, self.owner, self.answer = project, access, owner, answer
-        self.mode, self.auto = mode, auto
-        self.cards, self.packs, self.images = project.capture()
-        self.target = (owner or {}).get("_card_uid")
+        self.mode, self.auto, self.readonly = mode, auto and not readonly, readonly
+        self.cards, self.packs, self.images = project.capture(readonly=True) if readonly else project.capture()
+        self.origin = self.target = (owner or {}).get("_card_uid")
+        self.version, self.previous_id, self.previous_rows = 1, None, []
+        self.changed = False
         self.pack_id = next((key for key, pack in self.packs.items() if self.target in pack["tabs"]), None)
         self.sessions = {kind: access.session(kind) for kind in ("past", "fc", "back", "rd") if access.ready(kind)}
         self.cells, self.creations = {}, []
@@ -56,6 +61,15 @@ class ChangePlan:
         self._created_previews = {}
         self.dependencies = set()
         self.undo_kept, self.undo_restored = [], []
+
+    def created_cards(self):
+        for creation in self.creations:
+            doc = creation["document"]
+            yield from (doc["tabs"] if creation["kind"] == "pack" else [doc])
+
+    def has_changes(self, uid):
+        return (any(c["key"][0] != "editor" and c["key"][1] == uid and c["before"] != c["after"]
+                    for c in self.cells.values()) or any(c["_card_uid"] == uid for c in self.created_cards()))
 
     def invalidate(self, uid=None):
         self._rows_cache, self._readings = None, {}
@@ -78,11 +92,13 @@ class ChangePlan:
 
     def release_unused(self):
         retained = {cell["key"][1] for cell in self.cells.values() if cell["key"][0] != "editor"}
-        for creation in self.creations:
-            cards = creation["document"]["tabs"] if creation["kind"] == "pack" else [creation["document"]]
-            retained.update(card["_card_uid"] for card in cards)
+        retained.update(card["_card_uid"] for card in self.created_cards())
+        if self.state == "pending":
+            retained.update(self.dependencies)
+            retained.update((self.origin, self.target))
         self.cards = {uid: data for uid, data in self.cards.items() if uid in retained}
-        self.packs.clear()
+        if self.state != "pending":
+            self.packs.clear()
         self.images.clear()
         self.sessions.clear()
 
@@ -113,7 +129,7 @@ class ChangePlan:
                 self.access.put_document(document, cell["mode"], {cell["key"][-1]: cell["after"]})
         return document
 
-    def pack_for(self, uid):
+    def pack_members(self):
         packs = dict(self.packs)
         extra_cards = {}
         for creation in self.creations:
@@ -124,8 +140,13 @@ class ChangePlan:
                 extra_cards.setdefault(creation["pack_id"], []).append(creation["id"])
         for key, pack in packs.items():
             members = list(dict.fromkeys(pack["tabs"] + extra_cards.get(key, [])))
+            yield key, pack, members
+
+    def pack_for(self, uid):
+        for _, pack, members in self.pack_members():
             if uid in members:
-                return dict(pack, tabs=[self.working_document(member, observe=False) for member in members])
+                return dict(pack, tabs=[self.working_document(member, observe=False) if member in self.cards
+                                        else card_document(self.project.card(member)) for member in members])
         raise ValueError("目标卡片已不在当前卡包快照中。")
 
     def fields(self, mode, fields, card_uid=None):
@@ -135,6 +156,8 @@ class ChangePlan:
         before_values = self.access.values(self.cards[uid], mode, patch)
         session_patch = {key: value for key, value in patch.items() if is_session(mode, key)}
         if session_patch:
+            if uid != self.target or self.project.manager._current_tab() is not self.owner:
+                raise ValueError("编辑器会话的目标已切换，请先回到原卡再修改。")
             if mode not in self.sessions:
                 raise ValueError("该编辑器在请求开始时尚未打开，请先用 switch_mode 打开它，再生成候选。")
             key = ("editor", mode)
@@ -152,7 +175,7 @@ class ChangePlan:
             if pending_new:
                 self.access.put_document(document, mode, {field: value})
                 if field == "name":
-                    from card_tabs import _tab_title_from_data
+                    from editors.tab_storage import _tab_title_from_data
                     document["title"] = _tab_title_from_data(document["data"], document["title"])
             else:
                 self._cell(key, mode, before_values[field], copy.deepcopy(value))
@@ -165,7 +188,8 @@ class ChangePlan:
         uid = card_uid or self.target
         document = self.document(uid)
         original = (self.cards[uid].get("diy") or {}).get("blocks", {"schema": SCHEMA, "effects": []})
-        kept = custom_nodes(original) + custom_nodes((self.working_document(uid).get("diy") or {}).get("blocks", {})) + list(custom)
+        existing = custom_nodes((self.working_document(uid).get("diy") or {}).get("blocks", {}))
+        kept = existing + list(custom)
         from blocks.compile import walk
         from effect_model.counters import clean_names
         from ..pack_cards import index
@@ -175,6 +199,11 @@ class ChangePlan:
         pack = self.pack_for(uid) if uses_resource else {}
         names = clean_names((pack.get("diy") or {}).get("counters"))
         canonical = validate_tree(model, original, kept, counter_names=names)
+        if not custom and existing:
+            from blocks.catalog import BLOCKS
+            existing = [dict(BLOCKS[node["block"]].defaults(), **node) for node in existing]
+        if not custom and existing and custom_nodes(canonical) != existing:
+            raise ValueError("这会覆盖、删除或复制自定义 Lua，请保留这些积木并只改目标节点。")
         refs = referenced_tokens(canonical)
         official_refs = referenced_tokens(canonical, "official")
         if official_refs:
@@ -353,6 +382,11 @@ class ChangePlan:
                                       for key, item in self.access.values(document, mode).items()}
         diy = document.get("diy") or {}
         value["DIY 字段"] = copy.deepcopy(diy.get("setcodes", []))
+        value["生效脚本来源"] = "手写整卡" if diy.get("script") else "积木生成"
+        for key, label in (("design_text", "效果设计稿"), ("script", "整卡 Lua"), ("strings", "提示文本"),
+                           ("category", "效果分类"), ("confirmed_rules", "卡片记忆"), ("tests", "测试情景和结果")):
+            if key in diy:
+                value[label] = copy.deepcopy(diy[key])
         if diy.get("blocks"):
             value["DIY 积木"] = copy.deepcopy(diy["blocks"])
             value["积木读回文字"] = block_reading(document)
@@ -360,6 +394,9 @@ class ChangePlan:
         return value
 
     def report(self):
+        from .drafts import version_changes
         return {"id": self.id, "state": self.state, "auto": self.auto, "finished": self.finished,
+                "origin": self.origin, "version": self.version, "previous_id": self.previous_id,
+                "difference": version_changes(self),
                 "rows": self.rows(), "error": self.error, "title": (self.owner or {}).get("title", "卡片修改"),
                 "undo_kept": list(self.undo_kept), "undo_restored": list(self.undo_restored)}

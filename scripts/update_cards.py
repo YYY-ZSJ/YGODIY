@@ -32,7 +32,7 @@ IMAGE_SOURCES = (
         True,
     ),
 )
-IMAGE_SUFFIXES = tuple(dict.fromkeys(suffix for suffix, _, _ in IMAGE_SOURCES))
+IMAGE_SUFFIXES = ("png", "jpg", "webp")
 USER_AGENT = "YuGiOhCardMaker-OfflineLibrary/1.0"
 
 
@@ -50,7 +50,7 @@ def download(url: str, target: Path, timeout: int = 180) -> None:
     os.replace(temp_target, target)
 
 
-def valid_image(path: Path, verify: bool = False) -> bool:
+def valid_image(path: Path, verify: bool = False, *, decode=False) -> bool:
     try:
         with path.open("rb") as image_file:
             header = image_file.read(16)
@@ -61,11 +61,14 @@ def valid_image(path: Path, verify: bool = False) -> bool:
         or header.startswith(b"\x89PNG\r\n\x1a\n")
         or (header.startswith(b"RIFF") and header[8:12] == b"WEBP")
     )
-    if not valid_header or not verify:
+    if not valid_header or not (verify or decode):
         return valid_header
     try:
         with Image.open(path) as image:
-            image.verify()
+            if decode:
+                image.load()
+            else:
+                image.verify()
         return True
     except (OSError, ValueError):
         return False
@@ -102,11 +105,19 @@ def file_md5(path: Path) -> str:
 
 
 def valid_card_ids(cards: dict) -> set[int]:
-    return {
-        card_id
-        for card in cards.values()
-        if isinstance(card_id := card.get("id"), int) and card_id > 0
-    }
+    return set(cards_by_id(cards))
+
+
+def cards_by_id(cards):
+    result = {}
+    for card in cards.values():
+        code = card.get("id") if isinstance(card, dict) else None
+        if type(code) is not int or code <= 0:
+            continue
+        if code in result:
+            raise ValueError(f"文字库卡号重复：{code}")
+        result[code] = card
+    return result
 
 
 def update_database(output_dir: Path) -> dict:
@@ -157,6 +168,16 @@ def load_pack_index(path: Path) -> dict:
     }
 
 
+def image_id(path: Path):
+    """与桌面读取规则一致，文件名用原号或补足八位的卡号。"""
+    if path.suffix.lower().lstrip(".") not in IMAGE_SUFFIXES or not path.stem.isascii() or not path.stem.isdigit():
+        return None
+    code = int(path.stem)
+    if code > 0 and path.stem in (str(code), f"{code:08d}"):
+        return code
+    return None
+
+
 def scan_cached_image_ids(
     image_dir: Path,
     expected_ids: set[int],
@@ -166,12 +187,7 @@ def scan_cached_image_ids(
     if not image_dir.exists():
         return cached_ids
     for image_path in image_dir.iterdir():
-        if image_path.suffix.lower().lstrip(".") not in IMAGE_SUFFIXES:
-            continue
-        try:
-            card_id = int(image_path.stem)
-        except ValueError:
-            continue
+        card_id = image_id(image_path)
         if card_id in expected_ids and valid_image(image_path, verify=verify):
             cached_ids.add(card_id)
     return cached_ids
@@ -182,7 +198,8 @@ def update_card_packs(cards: dict, output_dir: Path, workers: int, retries: int)
     failed_path = output_dir / "卡包信息下载失败.txt"
     packs = load_pack_index(packs_path)
 
-    card_ids = sorted(valid_card_ids(cards))
+    records = cards_by_id(cards)
+    card_ids = sorted(records)
     pending_ids = [card_id for card_id in card_ids if str(card_id) not in packs]
     print(
         f"日文卡包索引：应检查 {len(card_ids)} 张，"
@@ -195,6 +212,11 @@ def update_card_packs(cards: dict, output_dir: Path, workers: int, retries: int)
             try:
                 with request(f"{API_BASE}/card/{card_id}?show=all", timeout=90) as response:
                     card = json.loads(response.read().decode("utf-8"))
+                # 预发布密码可能改过。优先用不随密码变化的数据库编号核对身份。
+                cid = records[card_id].get("cid")
+                key, wanted = ("cid", cid) if cid else ("id", card_id)
+                if not isinstance(card, dict) or card.get(key) != wanted:
+                    raise ValueError(f"卡包查询返回的资料与卡号 {card_id} 不符")
                 japanese_packs = card.get("jppacks") or []
                 pack = next(
                     (
@@ -258,6 +280,7 @@ def audit_card_packs(cards: dict, output_dir: Path) -> dict:
 
     actual_ids = set(packs)
     missing_ids = expected_ids - actual_ids
+    extra_ids = actual_ids - expected_ids
     invalid_ids = {
         card_id
         for card_id in expected_ids & actual_ids
@@ -277,7 +300,7 @@ def audit_card_packs(cards: dict, output_dir: Path) -> dict:
     print(
         f"日文卡包索引检查：应有 {len(expected_ids)}，有日文编号 {japanese_count}，"
         f"确认无日文编号 {empty_count}，缺失 {len(missing_ids)}，"
-        f"无效记录 {len(invalid_ids)}",
+        f"无效记录 {len(invalid_ids)}，多余记录 {len(extra_ids)}",
         flush=True,
     )
     return {
@@ -286,21 +309,35 @@ def audit_card_packs(cards: dict, output_dir: Path) -> dict:
         "empty": empty_count,
         "missing": len(missing_ids),
         "invalid": len(invalid_ids),
+        "extra": len(extra_ids),
     }
 
 
-def download_images(cards: dict, output_dir: Path, workers: int, retries: int) -> dict:
+def _local_art(root, code, changes, image_dir):
+    official = changes.get(str(code))
+    for candidate in (code, official):
+        if type(candidate) is not int or candidate <= 0:
+            continue
+        for ext in IMAGE_SUFFIXES:
+            path = root / "Picture" / "Art" / f"{candidate}.{ext}"
+            if path.is_file() and valid_image(path, decode=True):
+                shutil.copyfile(path, image_dir / f"{code:08d}.{ext}")
+                return True
+    return False
+
+
+def download_images(cards: dict, output_dir: Path, workers: int, retries: int, mdpro3=None) -> dict:
     image_dir = output_dir / "卡图"
     image_dir.mkdir(parents=True, exist_ok=True)
     card_ids = sorted(valid_card_ids(cards))
     expected_ids = set(card_ids)
     cached_ids = scan_cached_image_ids(image_dir, expected_ids, verify=True)
     pending_ids = [card_id for card_id in card_ids if card_id not in cached_ids]
+    changes = load_json_object(mdpro3 / "Data" / "idChangelog.jsonp") if mdpro3 else {}
 
     def download_one(card_id: int) -> tuple[str, int]:
-        for suffix in IMAGE_SUFFIXES:
-            target = image_dir / f"{card_id:08d}.{suffix}"
-            target.unlink(missing_ok=True)
+        if mdpro3 and _local_art(mdpro3, card_id, changes, image_dir):
+            return "downloaded", card_id
 
         for suffix, url_template, needs_crop in IMAGE_SOURCES:
             target = image_dir / f"{card_id:08d}.{suffix}"
@@ -309,7 +346,7 @@ def download_images(cards: dict, output_dir: Path, workers: int, retries: int) -
                     download(url_template.format(card_id=card_id), target, timeout=60)
                     if needs_crop:
                         crop_full_card_art(target)
-                    if valid_image(target, verify=True):
+                    if valid_image(target, decode=True):
                         return "downloaded", card_id
                 except (OSError, urllib.error.URLError, urllib.error.HTTPError):
                     pass
@@ -356,29 +393,29 @@ def download_images(cards: dict, output_dir: Path, workers: int, retries: int) -
     return audit_images(cards, output_dir)
 
 
-def audit_images(cards: dict, output_dir: Path) -> dict:
-    image_dir = output_dir / "卡图"
+def audit_images(cards: dict, output_dir: Path, image_dir=None, *, decode=False) -> dict:
+    image_dir = image_dir or output_dir / "卡图"
     expected_ids = valid_card_ids(cards)
     valid_ids = set()
     invalid_files = []
+    duplicates = []
     for image_path in image_dir.iterdir():
-        if not image_path.is_file():
+        if not image_path.is_file() or image_path.suffix.lower().lstrip(".") not in IMAGE_SUFFIXES:
             continue
-        try:
-            card_id = int(image_path.stem)
-        except ValueError:
-            continue
-        try:
-            if not valid_image(image_path, verify=True):
-                raise ValueError("invalid image")
-            valid_ids.add(card_id)
-        except (OSError, ValueError):
+        card_id = image_id(image_path)
+        if not card_id or not valid_image(image_path, verify=True, decode=decode):
             invalid_files.append(image_path.name)
+            continue
+        if card_id in valid_ids:
+            duplicates.append(image_path.name)
+        valid_ids.add(card_id)
 
     missing_ids = sorted(expected_ids - valid_ids)
+    extras = sorted(valid_ids - expected_ids)
+    matched = len(expected_ids & valid_ids)
     print(
-        f"完整性检查：应有 {len(expected_ids)}，有效 {len(valid_ids)}，"
-        f"缺失 {len(missing_ids)}，损坏 {len(invalid_files)}",
+        f"完整性检查：应有 {len(expected_ids)}，匹配 {matched}，"
+        f"缺失 {len(missing_ids)}，无效 {len(invalid_files)}，多余 {len(extras)}，重复 {len(duplicates)}",
         flush=True,
     )
     if missing_ids:
@@ -386,14 +423,52 @@ def audit_images(cards: dict, output_dir: Path) -> dict:
             "仍缺少的卡号：" + "、".join(str(card_id) for card_id in missing_ids),
             flush=True,
         )
-    if invalid_files:
-        print("损坏的卡图：" + "、".join(invalid_files), flush=True)
+    if extras:
+        print("无同号文字的卡图：" + "、".join(map(str, extras)), flush=True)
+    if duplicates or invalid_files:
+        print("重复或无效的卡图：" + "、".join(sorted(duplicates + invalid_files)), flush=True)
     return {
         "expected": len(expected_ids),
-        "valid": len(valid_ids),
+        "valid": matched,
+        "extra": len(extras),
+        "duplicates": len(duplicates),
         "missing": len(missing_ids),
         "invalid": len(invalid_files),
     }
+
+
+def check_library(cards, library, artwork):
+    if not valid_card_ids(cards):
+        raise ValueError("文字卡库中没有有效卡号。")
+    packs = audit_card_packs(cards, library)
+    images = audit_images(cards, library, artwork, decode=True)
+    if any(row.get(key) for row in (packs, images) for key in ("missing", "invalid", "extra", "duplicates")):
+        raise ValueError("离线文字、卡包索引和卡图未能一一对应，请按上面的清单核查。")
+    return dict(images, japanese_packs=packs["japanese"], no_japanese_pack=packs["empty"])
+
+
+def copy_matching_library(source: Path, target: Path):
+    """按原文字库建立修复副本，绝不删除原目录里的旧号、重复或损坏文件。"""
+    cards = load_json_object(source / "cards.json")
+    codes = valid_card_ids(cards)
+    if not codes:
+        raise ValueError("待修复文字库缺失或没有有效卡号。")
+    if target.exists() and any(target.iterdir()):
+        raise ValueError("修复副本请用 --output 指定一个新的空目录。")
+    artwork = target / "卡图"
+    artwork.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source / "cards.json", target / "cards.json")
+    packs = load_pack_index(source / "card_packs.json")
+    keep = {str(code): packs[str(code)] for code in sorted(codes) if str(code) in packs}
+    write_json_atomic(target / "card_packs.json", keep)
+    images = source / "卡图"
+    if images.is_dir():
+        for path in sorted(images.iterdir()):
+            code = image_id(path)
+            if code in codes and valid_image(path, decode=True):
+                shutil.copyfile(path, artwork / path.name)
+                codes.remove(code)
+    return cards
 
 
 def parse_args() -> argparse.Namespace:
@@ -403,6 +478,10 @@ def parse_args() -> argparse.Namespace:
     default_output = Path(app_dir()) / "离线卡库"
     parser = argparse.ArgumentParser(description="更新游戏王制卡器的百鸽离线卡库")
     parser.add_argument("--output", type=Path, default=default_output)
+    parser.add_argument("--mdpro3", type=Path, help="下载缺图前先从本机 MDPro3 的图库和改号表补图")
+    task = parser.add_mutually_exclusive_group()
+    task.add_argument("--audit-only", action="store_true", help="只核对本机文字、卡包索引与卡图，不联网")
+    task.add_argument("--repair-from", type=Path, help="保留原文字库，在 --output 新目录补齐卡包编号与卡图")
     parser.add_argument(
         "--images",
         action="store_true",
@@ -420,21 +499,28 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    cards = update_database(args.output.resolve())
-    if args.packs:
+    if args.audit_only:
+        cards = load_json_object(args.output / "cards.json")
+        check_library(cards, args.output, args.output / "卡图")
+        return
+    cards = copy_matching_library(args.repair_from, args.output) if args.repair_from else update_database(args.output.resolve())
+    if args.packs or args.repair_from:
         update_card_packs(
             cards,
             args.output.resolve(),
             max(1, args.workers),
             max(1, args.retries),
         )
-    if args.images:
+    if args.images or args.repair_from:
         download_images(
             cards,
             args.output.resolve(),
             max(1, args.workers),
             max(1, args.retries),
+            args.mdpro3,
         )
+    if args.repair_from:
+        check_library(cards, args.output, args.output / "卡图")
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ class ChatWorker(QThread):
     cancelled = pyqtSignal()
     operation_requested = pyqtSignal(object)
     transcript_received = pyqtSignal(object)
+    checkpoint_received = pyqtSignal(object)
     request_received = pyqtSignal(dict)
     compression_received = pyqtSignal(dict)
     reasoning_received = pyqtSignal(dict)
@@ -36,6 +37,7 @@ class ChatWorker(QThread):
         self.messages = list(messages)
         self.probe = probe
         self.cancel_flag = threading.Event()
+        self.pause_flag = threading.Event()
         self.tools = list(tools or [])
         self.context_record = context_record
         self.segment_wire = (context_record or {}).get("wire", self.messages)
@@ -57,23 +59,36 @@ class ChatWorker(QThread):
         return messages, config
 
     def _prepare_context(self):
-        from .context_budget import active_messages, compact, estimate, input_budget
+        from .context_budget import active_messages, compact, compression_cut, estimate, fit_recent, input_budget, summary_limit
         record = self.context_record
         if record is None:
             return
         self.messages = active_messages(record)
         budget = input_budget(self.config)
         ratio = self.config.get("token_ratio", 1)
-        if self.config.get("compress_only") or (budget and estimate(self.system, self.messages, self.tools, ratio) > budget):
+        manual = self.config.get("compress_only")
+        fixed = estimate(self.system, [], self.tools)
+        if budget and fixed * ratio >= budget and not manual:
+            raise ServiceError("模型可用输入空间不足，请检查上下文容量和输出预留，或切换仅分析模式。")
+        previous = (record.get("compression") or {}).get("wire_end", 0)
+        over = budget and estimate(self.system, self.messages, self.tools, ratio) > budget
+        end = previous
+        if manual or over:
+            room = int(budget / ratio) - fixed - summary_limit(budget) if budget else None
+            end = compression_cut(record.get("wire", []), previous, available=room)
+        if manual or end > previous:
             self.status_received.emit("对话接近容量上限，正在压缩较早的完整轮次；原文仍保留。")
             summary = compact(self.config, record, self.cancel_flag, self.status_received.emit, self.request_received.emit,
-                              self.reasoning_received.emit)
+                              self.reasoning_received.emit, end=end)
             record = dict(record, compression=summary)
             self.messages = active_messages(record)
-            if budget and estimate(self.system, self.messages, self.tools, ratio) > budget:
-                raise ServiceError("压缩后仍超过模型上下文容量，本次没有继续发送。请缩短本轮输入或调整高级设置。")
             self.compression_received.emit(summary)
             self.config = dict(self.config, cache_hashes=[], cache_previous_end=0)
+        if budget and not manual and estimate(self.system, self.messages, self.tools, ratio) > budget:
+            self.messages = fit_recent(self.messages, int(budget / ratio) - fixed)
+            if estimate(self.system, self.messages, self.tools, ratio) > budget:
+                raise ServiceError("本轮输入、工具参数或附件过大。已保留最新要求，未发送残缺消息。可缩小任务或提高模型容量。")
+            self.status_received.emit("已缩短发送窗口中的较大工具结果，原文仍保留。")
         self.context_record = record
         self.segment_wire = record.get("wire", [])
         self.active_length = len(self.messages)
@@ -106,7 +121,8 @@ class ChatWorker(QThread):
                 result = run_conversation(self.config, self.system, self.messages, self.cancel_flag,
                                           self.text_received.emit, self.status_received.emit, self.tools, self._execute,
                                           self._transcript, self.request_received.emit, self._fit_context, self.reasoning_received.emit,
-                                          resume=(self.context_record or {}).get("resume"), on_tool_error=self._execute)
+                                          resume=(self.context_record or {}).get("resume"), on_tool_error=self._execute,
+                                          pause_flag=self.pause_flag, on_checkpoint=self.checkpoint_received.emit)
             else:
                 result = stream_chat(self.config, self.system, self.messages, self.cancel_flag,
                                      self.text_received.emit, self.status_received.emit, self.probe,

@@ -40,24 +40,32 @@ def card_diy(tab):
     if not isinstance(diy, dict):
         diy = tab["diy"] = {}
     if not isinstance(diy.get("blocks"), dict):
-        old = diy.pop("effect", None)
+        old = diy.get("effect")
         if isinstance(old, dict) and (old.get("effects") or old.get("rules") or old.get("summon")):
-            diy["blocks"], notes = convert(upgrade_v01(old), _kind_of(tab))
+            diy["blocks"], notes = convert(upgrade_v01(old), card=legacy_card(tab))
             if notes:
                 diy["convert_notes"] = notes
         else:
             diy["blocks"] = {"schema": SCHEMA, "effects": []}
+        diy.pop("effect", None)
     diy["blocks"].setdefault("effects", [])
     diy.setdefault("setcodes", [])
     return diy
 
 
-def _kind_of(tab):
+def legacy_card(tab):
     try:
         rec, _ = card_record(tab.get("data") or {}, has_effects=True)
-        return card_kind(rec)
-    except Exception:
-        return "monster"
+        return cardinfo.model_card(rec)
+    except NotSupported:
+        return {}
+
+
+def conversion_notes(diy):
+    notes = list(diy.get("convert_notes") or [])
+    if not notes and diy.get("blocks", {}).get("legacy_v02"):
+        notes.append("已保留旧版原稿，请核对当前脚本的发动条件、次数和处理顺序。")
+    return notes
 
 
 def upgrade_v01(effect):
@@ -118,10 +126,10 @@ def card_code(data):
 
 # ---------------------------------------------------------------- 卡片资料
 
-def card_record(data, has_effects):
+def card_record(data, has_effects, *, original=None, extra_type=0):
     """卡片数据 → cdb 字段；不是 OCG/TCG 能导出的卡时抛 NotSupported。"""
     try:
-        rec, notes = cardinfo.from_ygodiy(data, has_effects=has_effects)
+        rec, notes = cardinfo.from_ygodiy(data, has_effects=has_effects, original=original, extra_type=extra_type)
     except cardinfo.CardDataError as ex:
         raise NotSupported(str(ex))
     rec["code"] = card_code(data)
@@ -209,10 +217,10 @@ def full_model(tab):
             model["script_alias"] = diy["alias"]
         else:
             model["effects"].insert(0, new_block("name_as", code=diy["alias"], name=diy.get("alias_name", ""), where="all"))
-    rec, notes = card_record(data, has_effects=bool(model.get("effects")) or bool(diy.get("script")))
+    rec, notes = card_record(data, has_effects=bool(model.get("effects")) or bool(diy.get("script")),
+                             original=diy.get("cdb_original"), extra_type=type_bits(model))
     rec["setcodes"] = [int(s, 16) for s in diy.get("setcodes", []) if re.fullmatch(r"0x[0-9a-fA-F]+", str(s))]
     model["schema"] = SCHEMA
-    rec["type"] |= type_bits(model)          # 「不能通常召唤」写在卡片数据的 type 里
     model["card"] = cardinfo.model_card(rec)
     model["summon"] = default_summon(rec, model.get("summon"))
     if not model["summon"]:
@@ -228,6 +236,7 @@ class Result:
         self.pdesc = ""
         self.lua = ""
         self.strings = []
+        self.effect_numbers = {}
         self.issues = []        # [(级别, 说明)]
         self.error = None       # 整张卡生成失败的原因（积木还没拼完整等）
         self.rec = None
@@ -245,7 +254,7 @@ def generate(tab, counter_names=None):
     res.rec, res.model = rec, model
     for n in notes:
         res.issues.append(("提示", n))
-    for n in card_diy(tab).get("convert_notes", []):
+    for n in conversion_notes(card_diy(tab)):
         res.issues.append(("提示", "旧存档转换：" + n))
     script = card_diy(tab).get("script")
     try:
@@ -259,6 +268,8 @@ def generate(tab, counter_names=None):
         res.error = "生成失败：%r" % ex
         return res
     res.desc, res.pdesc, res.lua, res.strings = built["desc"], built["pdesc"], built["lua"], built["strings"]
+    if not script:
+        res.effect_numbers = built["effect_numbers"]
     for level, where, msg in built["issues"]:
         res.issues.append(("错误" if level == "error" else "提示", "%s：%s" % (where, msg)))
     if len(res.strings) > 16:
@@ -295,6 +306,9 @@ def manifest(pack, tabs):
         data = tab.get("data") or {}
         cdiy = card_diy(tab)
         entry = {"card": data, "setcodes": list(cdiy.get("setcodes", []))}
+        notes = conversion_notes(cdiy)
+        if notes:
+            entry["convert_notes"] = notes
         if cdiy.get("cdb_original"):
             entry["cdb_original"] = cdiy["cdb_original"]
         if "cdb_ot" in cdiy and diy.get("ot", 3) == 3:

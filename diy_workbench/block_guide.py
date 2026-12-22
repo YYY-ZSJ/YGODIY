@@ -8,6 +8,14 @@ from .guide_catalog import CatalogPage, FOLDER
 from .guide_lessons import LessonPage, chapters
 
 
+def courses():
+    basics = chapters(Path(__file__).with_name("积木编程入门.md"))
+    coaching = chapters(FOLDER / "编程与排错.md")
+    rules = [chapter for name in ("规则-基础", "规则-召唤", "规则-判定")
+             for chapter in chapters(FOLDER / (name + ".md"))]
+    return [coaching[0], *basics[:2], *coaching[1:3], *basics[2:], *coaching[3:]], rules
+
+
 class BlockGuide(QWidget):
     return_requested = pyqtSignal()
 
@@ -15,11 +23,8 @@ class BlockGuide(QWidget):
         super().__init__()
         layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
-        basics = chapters(Path(__file__).with_name("积木编程入门.md"))
-        coaching = chapters(FOLDER / "编程与排错.md")
-        rules = [chapter for name in ("规则-基础", "规则-召唤", "规则-判定")
-                 for chapter in chapters(FOLDER / (name + ".md"))]
-        self.lessons = LessonPage([coaching[0], *basics[:2], *coaching[1:3], *basics[2:], *coaching[3:]])
+        lessons, rules = courses()
+        self.lessons = LessonPage(lessons)
         self.rules = LessonPage(rules)
         self.catalog = CatalogPage()
         self.tabs.addTab(self.lessons, "入门练习")

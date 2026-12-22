@@ -9,6 +9,8 @@ BLOCKS = {"banish": "除外", "send_to_gy": "送墓", "to_deck": "回卡组", "d
           "special_summon": "特殊召唤", "create_token": "衍生物", "damage": "伤害", "recover": "回复", "add_counter": "指示物",
           "remove_counter": "指示物", "toss_coin": "赌博", "toss_dice": "赌博", "fusion_summon": "融合相关", "fusion_materials": "融合相关",
           "attach": "超量相关", "detach": "超量相关", "negate_activation": "效果无效", "negate_effect": "效果无效", "negate_summon": "效果无效",
+          "disable_card": "效果无效",
+          "rank_up": "超量相关",
           "f_race": "种族", "f_orig_race": "种族", "f_attr": "属性", "f_orig_attr": "属性"}
 CODE_WORDS = (("PIERCE", "贯通"), ("EXTRA_ATTACK", "多次攻击"), ("ATTACK_ALL", "多次攻击"), ("DIRECT_ATTACK", "直接攻击"), ("INDESTRUCTABLE", "破坏耐性"),
               ("IMMUNE_EFFECT", "效果耐性"), ("CANNOT_BE_EFFECT_TARGET", "效果耐性"), ("RACE", "种族"), ("ATTRIBUTE", "属性"))

@@ -91,6 +91,10 @@ class EffectPage(QWidget):
         self.focus_button.toggled.connect(self._focus_toggled)
         tl.addWidget(self.focus_button)
         root.addWidget(top)
+        self.legacy_review = QPushButton()
+        self.legacy_review.setStyleSheet("background:#fff4cd;color:#764600;padding:5px;")
+        self.legacy_review.hide()
+        root.addWidget(self.legacy_review)
 
         self.material_box = QWidget()
         self.material_row = QHBoxLayout(self.material_box)
@@ -142,6 +146,7 @@ class EffectPage(QWidget):
         self.check_page = QWidget()
         cp = QVBoxLayout(self.check_page)
         self.check_list = QListWidget()
+        self._semantic_rows = 0
         cp.addWidget(self.check_list, 1)
         sandbox = QPushButton("在测试沙盒里检查这张卡")
         sandbox.clicked.connect(self.check_requested.emit)
@@ -198,6 +203,7 @@ class EffectPage(QWidget):
             self.text_view.setPlainText("")
             self.lua_view.setPlainText("")
             self.check_list.clear()
+            self._semantic_rows = 0
             return
         self.editor.show()
         self.problem_label.hide()
@@ -251,16 +257,20 @@ class EffectPage(QWidget):
             self._check_line("×" if level == "错误" else "!", msg, "#b3261e" if level == "错误" else "#9a5a00")
         if not result.error and not result.issues:
             self._check_line("√", "语义检查：没有问题", "#2c6e2f")
+        self._semantic_rows = self.check_list.count()
 
     def _check_line(self, mark, text, color):
         item = QListWidgetItem("%s  %s" % (mark, text))
         item.setForeground(QColor(color))
         self.check_list.addItem(item)
 
-    def add_check_lines(self, lines):
+    def set_check_lines(self, lines, *, reveal=True):
+        while self.check_list.count() > self._semantic_rows:
+            self.check_list.takeItem(self._semantic_rows)
         for mark, text in lines:
             self._check_line(mark, text, {"√": "#2c6e2f", "×": "#b3261e"}.get(mark, "#9a5a00"))
-        self.tabs.setCurrentWidget(self.check_page)
+        if reveal:
+            self.tabs.setCurrentWidget(self.check_page)
 
     # ------------------------------------------------------------ 素材与出场限制（summon，不在积木里）
 

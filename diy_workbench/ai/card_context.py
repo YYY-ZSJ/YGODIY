@@ -136,6 +136,14 @@ def _card_fields(app, kind, tab, live):
     return fields, labels
 
 
+def effect_summary(document):
+    from .card_memory import rules
+    diy = document.get("diy") or {}
+    return {"script_source": "手写整卡" if diy.get("script") else "积木生成",
+            "memory": rules(document), "has_design": bool(diy.get("design_text")),
+            "effect_count": len((diy.get("blocks") or {}).get("effects", []))}
+
+
 def snapshot(app, tab=None):
     selected, pack = current(app)
     tab = selected if tab is None else tab
@@ -145,6 +153,7 @@ def snapshot(app, tab=None):
               "card_label": (tab or {}).get("title", "未选择卡片"), "fields": {}, "labels": {}}
     if tab is None:
         return result
+    result.update(effect_summary(tab))
     if kind in ("fc", "back", "past"):
         if tab is not selected:
             raise ValueError("该模式目前是编辑器会话状态，不能把当前控件冒充其他卡的存档。")
@@ -162,7 +171,7 @@ def snapshot(app, tab=None):
     if kind == "diy":
         diy = tab.get("diy") or {}
         result["fields"]["setcodes"] = copy.deepcopy(diy.get("setcodes", []))
-        result["fields"]["effect_count"] = len((diy.get("blocks") or {}).get("effects", []))
+        result["fields"]["effect_count"] = result["effect_count"]
     result["fields"].update(_extra_fields(app, kind, tab, tab is selected))
     if kind == "rd" and tab is selected:
         result["session_fields"] = list(RD_SESSION_FIELDS)

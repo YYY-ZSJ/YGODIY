@@ -64,7 +64,8 @@ def _run_call(call, execute, report_error, guard):
 
 def run_conversation(config, system, messages, cancel, on_text, on_status, tools, execute, on_transcript=lambda _: None,
                      on_request=lambda _: None, fit_context=None, on_reasoning=lambda _: None, resume=None,
-                     on_tool_error=lambda call, output: None, session_factory=None, on_response=lambda _: None):
+                     on_tool_error=lambda call, output: None, session_factory=None, on_response=lambda _: None,
+                     pause_flag=None, on_checkpoint=lambda _: None):
     calls_used, transcript = 0, list(messages)
     config = for_task(config, resume)
     budget = config["_task_budget"]
@@ -73,8 +74,11 @@ def run_conversation(config, system, messages, cancel, on_text, on_status, tools
     legend_sent = "affects代号" in system or any("tool_result_legend" in str(message.get("content", "")) for message in messages)
     limit = config.get("tool_call_limit", DEFAULT_TOOL_CALL_LIMIT)
     pending, guard = resume if (resume or {}).get("result") else None, LoopGuard((resume or {}).get("guard"))
+    pause_note = "已在操作之间暂停，继续时保留已完成的步骤。"
     while True:
         _check(cancel)
+        if pending is None and pause_flag is not None and pause_flag.is_set():
+            return paused(None, [], guard, transcript, text, usage, known, reason=pause_note, budget=budget)
         if pending is None:
             try:
                 if fit_context is not None:
@@ -92,7 +96,10 @@ def run_conversation(config, system, messages, cancel, on_text, on_status, tools
         else:
             result = pending["result"]
         info = result.get("request_record", {})
-        config = dict(config, max_tokens=result["output_limit"], cache_previous_end=len(transcript),
+        # 没有窗口信息的 Claude 需复用查询所得上限。其他模型下一次根据新输入单独计算。
+        if config["protocol"] == "claude" and not (config.get("context_limits") or {}).get("context_window"):
+            config = dict(config, max_tokens=result["output_limit"])
+        config = dict(config, cache_previous_end=len(transcript),
                       cache_previous_finished_at=info.get("finished_at"),
                       cache_hashes=info.get("cache_hashes", []))
         calls = result["tool_calls"]
@@ -107,6 +114,8 @@ def run_conversation(config, system, messages, cancel, on_text, on_status, tools
             return paused(result, outputs, guard, transcript, text, usage, known, reason=reason, budget=budget)
         for call in calls[len(outputs):]:
             _check(cancel)
+            if not stopped and pause_flag is not None and pause_flag.is_set():
+                return paused(result, outputs, guard, transcript, text, usage, known, reason=pause_note, budget=budget)
             if not stopped and limit and calls_used >= limit:
                 return paused(result, outputs, guard, transcript, text, usage, known, limit, budget=budget)
             if stopped:
@@ -116,9 +125,13 @@ def run_conversation(config, system, messages, cancel, on_text, on_status, tools
             calls_used += 1
             outputs.append(encode_result(call, output, legend_sent))
             legend_sent = True
+            if len(outputs) < len(calls) and not stopped:
+                on_checkpoint({"result": result, "outputs": list(outputs), "guard": dict(guard.state),
+                               "budget": budget.snapshot()})
         transcript = transcript + _tool_messages(config["protocol"], result, outputs)
         on_transcript(transcript)
         on_text("\n\n" if result["text"] else "")
         pending = None
+        on_checkpoint({"result": None, "outputs": [], "guard": dict(guard.state), "budget": budget.snapshot()})
         if stopped:
             return dict(result, text="\n\n".join(text), usage=usage, usage_known=known, transcript=transcript, stopped=stopped)

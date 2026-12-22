@@ -14,8 +14,9 @@ def card_record(code, definition):
     typ = {"monster": c.TYPE_MONSTER, "spell": c.TYPE_SPELL, "trap": c.TYPE_TRAP}[kind]
     if kind == "monster":
         if sub == "normal" and definition.get("effects"):
-            raise ValueError("带效果积木的怪兽请选 effect 或 fusion，或省略 subtype 自动使用效果怪兽。")
-        typ |= {"normal": c.TYPE_NORMAL, "effect": c.TYPE_EFFECT, "fusion": c.TYPE_FUSION | c.TYPE_EFFECT}[sub]
+            raise ValueError("带效果积木的怪兽请选 effect、fusion 或 xyz，或省略 subtype 自动使用效果怪兽。")
+        typ |= {"normal": c.TYPE_NORMAL, "effect": c.TYPE_EFFECT, "fusion": c.TYPE_FUSION | c.TYPE_EFFECT,
+                "xyz": c.TYPE_XYZ | c.TYPE_EFFECT}[sub]
     else:
         types = {"normal": 0, "continuous": c.TYPE_CONTINUOUS}
         if kind == "spell":
@@ -75,6 +76,7 @@ def install_pack_inputs(core, inputs, token_refs=(), official_refs=()):
             raise ValueError(f"卡号 {code} 不是当前内核里的内置衍生物。")
     for key, entry in inputs.items():
         code = int(key)
+        numbers = None
         if "error" in entry:
             raise ValueError(entry["error"])
         if "token" in entry:
@@ -95,11 +97,12 @@ def install_pack_inputs(core, inputs, token_refs=(), official_refs=()):
                 raise ValueError(f"本包陪测卡「{rec['name']}」({code}) 尚未编写效果，请先补上积木或脚本。")
             elif result.lua:
                 core.overrides[code] = result.lua.encode("utf-8")
+                numbers = result.effect_numbers
             for token in token_records(result.model, code):
                 core.add_card(token)
         if rec["code"] != code:
             raise ValueError(f"本包陪测卡 {code} 的卡号与快照不符。")
-        core.add_card(rec)
+        core.add_card(rec, effect_numbers=numbers)
         installed[code] = rec["name"]
     for code in token_refs:
         if code not in installed or not core.card_type(code) & TYPE_TOKEN:
@@ -164,7 +167,7 @@ def prepare(core, own_code, definitions, pack_cards=None):
         except (ValueError, KeyError, TypeError, NotImplementedError) as error:
             raise ValueError("%s 的陪测效果无法编译：%s" % (key, error)) from error
         rec["type"] |= type_bits(model)
-        core.add_card(rec)
+        core.add_card(rec, effect_numbers=built["effect_numbers"])
         core.overrides[code] = built["lua"].encode("utf-8")
 
     return codes, ref

@@ -3,7 +3,7 @@
 import copy
 import re
 
-from blocks import SCHEMA
+from blocks import CUSTOM_BLOCKS, LUA_PREDICATES, SCHEMA
 from blocks.catalog import BLOCKS, MAX_CARD_CODE, canonical_token, effect_codes, fits, multi_parts
 from blocks.compile import walk
 
@@ -12,7 +12,6 @@ MAX_DEPTH = 20
 # 整卡把每个变量、参数和函数都拆成独立节点，复杂度预算须按完整脚本计算。
 SCRIPT_MAX_DEPTH = 64
 SCRIPT_MAX_BLOCKS = 8000
-CUSTOM_BLOCKS = ("raw", "custom_effect")
 
 
 def custom_nodes(model):
@@ -33,14 +32,13 @@ def catalog(query="", limit=20, ids=None):
         wanted = list(dict.fromkeys(ids))
         return {"blocks": [_detail(BLOCKS[key]) for key in wanted if key in BLOCKS and key not in CUSTOM_BLOCKS],
                 "unknown": [key for key in wanted if key not in BLOCKS or key in CUSTOM_BLOCKS]}
-    exact = BLOCKS.get(query)
-    found = ([exact] if exact and exact.key not in CUSTOM_BLOCKS else
-             [block for block in BLOCKS.values() if block.key not in CUSTOM_BLOCKS and query and
-              query.casefold() in (block.key + block.label).casefold()])
-    if len(found) != 1:
-        return {"matches": [{"id": block.key, "name": block.label} for block in found[:limit]],
-                "hint": "固定前缀有完整参数；遗漏的细节用ids一次查询多个id，query兼容单块查询。"}
-    return _detail(found[0])
+    from .block_search import search
+    if query in BLOCKS and query not in CUSTOM_BLOCKS:
+        return _detail(BLOCKS[query])
+    result = search(query, limit)
+    if result["total"] == 1:
+        result.update(_detail(BLOCKS[result["matches"][0]["id"]]))
+    return result
 
 
 def compact_catalog():
@@ -102,6 +100,8 @@ def validate_tree(model, previous=None, custom=(), counter_names=None):
         if not isinstance(node, dict) or not isinstance(node.get("block"), str) or node["block"] not in BLOCKS:
             raise ValueError(path + '.block：须为目录中已开放的积木ID，例如"effect"；不接受以type代替block。')
         if node["block"] in CUSTOM_BLOCKS and _custom_key(node) not in allowed:
+            if node["block"] in LUA_PREDICATES:
+                raise ValueError(path + "：自定义 Lua 判断请用 write_custom_lua 或在积木编辑器中手动填写。")
             raise ValueError(path + "：自定义 Lua 只能用write_custom_lua写入，这里只能原样保留已有的。")
         block = BLOCKS[node["block"]]
         if (slot is None and block.kind != "hat") or (slot is not None and not fits(slot, block.key)):

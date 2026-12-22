@@ -6,8 +6,8 @@
 4. pick是在动作求值时选卡：to_hand.cards=[pick(...)]直接选后加入手卡，pick没有as字段，不会自动成为下一动作的输入。需要重复使用同一组卡时，先select，其as="A"，source=[all(...)或pick(...)]，后续用var.name="A"。as不是card_uid。两个独立pick会重新选择。operated表示Duel.GetOperatedGroup，即紧接前一步实际处理成功的卡；后面动作会改写它，需要更久就先select记组。target引用发动时取的对象，this_card永远是这个效果的持有卡，event_cards是事件卡组；不能混用。materials_are检查这张卡召唤时使用的素材，不是检查这张卡是否成了别人的素材。
 5. fusion_summon.mats="hf"是自己的手卡和怪兽区，不包含对方；hfg还包含自己的墓地，hfd还包含自己的卡组。其filter限制融合召唤出的怪兽，不是素材条件。融合怪兽本身的fusion_materials描述素材要求。不要把hf解释为双方场上，也不要额外写pick融合素材替代引擎的素材处理。
 6. f_set.setcode是实际十六进制字符串；name只用于中文读回，编译器调用IsSetCard(setcode)，不会用name查编号或创造字段。0x0不是“自动按名字查找”。自制字段先由玩家在卡包setnames登记编号与名字，卡片自己的setcodes决定这张卡属于哪些字段；过滤别的卡不要求当前卡也属该字段。没有已知编号时才询问，不能猜0x0。已核实的官方「星辰」为0x1c9，用户未明确另设自制同名字段时直接使用，不重复询问是不是官方字段；自制「星光」假例为0xa01，不能照搬到其他系列。
-7. 返回的reading是中文读回，warnings是编译/语义提示，compiled仅表示本地生成成功，不是沙盒验证。提交后直接检查这些返回值，无需再get_effect_blocks读取自己刚提交的树。没有警告且语义匹配就结束；有警告则针对返回路径修复。没有实际沙盒工具，不得声称实测通过。
-8. 固定前缀已含所有已开放积木的字段类型、全部可选值和槽类型，先据此构造。确需多个积木的补充细节时，get_block_catalog的ids一次填完，不逐块往返；已查细节可复用。独立工具一次发多个tool_calls，依赖新UID的操作仍等返回。
+7. reading是中文读回，warnings是编译和语义提示，compiled只说明本地生成成功。按返回路径修复。用read_card_script检查生效来源，手写脚本优先。按编号运行沙盒，覆盖不足时逐项说明。
+8. 用get_block_catalog的query查中文、别称或接口，ids可批量取详细字段和槽。get_example按检索结果的id读取实测案例。先读已有树，优先edit_block的update更新一个节点，path如0.operation.0。新增或修改自定义条件、筛选前先看write_custom_lua的参数。保留其余内容和已有编号。
 9. f_name.code必须填已知的真实卡号；name只用于读回，code=0不会按名字查找。未知编号应查卡库或询问，不能猜。比较“与这张卡原本卡名相同”可用f_same_code(card=[this_card])，排除这些同名卡则f_not(filter=[f_same_code(card=[this_card])])，包含所有同名副本。f_not_self只排除效果持有卡这个实体。f_same_code比较双方原本卡名（IsOriginalCodeRule）；f_name比较指定卡号对应的现在卡名（IsCode），有改名效果时不能互换。
 
 完整双效果树示例（字段编号示范，不是当前卡的资料；①②各限1次）：
@@ -15,7 +15,7 @@
 
 示例②沿用 c1498449 的三个判断。事件原因恰为 REASON_FUSION，这张卡在墓地，且这张卡自身的原因没有 REASON_RETURN。「大宇宙」把融合素材改为除外时，墓地条件不满足。
 
-常见写法 → 现有积木组合（以下为组合提示，字段/槽名仍以完整目录为准）：
+常见写法 → 现有积木组合（以下为组合提示，字段和槽以get_block_catalog的详情为准）：
 
 | 文本写法 | 组合 |
 | --- | --- |

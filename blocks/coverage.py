@@ -3,6 +3,7 @@
 用法：python -m blocks.coverage [报告路径]。YGODIY_MDPRO3 可指定本机游戏目录。
 """
 
+import argparse
 import collections
 import glob
 import json
@@ -135,6 +136,7 @@ OTHER_NAME = "其他（还没归类）"
 def ours_vocabulary():
     text = ""
     sources = [os.path.join(HERE, name) for name in ("compile.py", "card_queries.py", "selection.py")]
+    sources.extend(glob.glob(os.path.join(HERE, "compile_*.py")))
     for p in sources + glob.glob(os.path.join(SRC, "effect_model", "lua", "*.py")):
         with open(p, encoding="utf-8") as f:
             text += f.read()
@@ -208,16 +210,20 @@ def report(missing, names=None):
     desc = {c: d for c, d, _ in CATEGORIES}
     desc[LONG_TAIL_NAME] = "每种写法只有少数卡用，多是那张卡独有的特殊处理"
     desc[OTHER_NAME] = "15 张以上的卡用到、还没归类的写法"
-    for c, n in sorted(touched.items(), key=lambda x: (-only[x[0]], -x[1])):
+    for c, n in sorted(touched.items(), key=lambda x: (-only[x[0]], -x[1], x[0])):
         lines.append("| %s | %s | %d | %d | %s |" % (c, desc.get(c, ""), n, only[c], "、".join(name(x) for x in examples[c])))
     other = [(n, usage[n]) for n, c in which.items() if c == OTHER_NAME]
     if other:
         lines += ["", "## 还没归类的写法（15 张卡以上）", "",
-                  "、".join("%s（%d）" % (n, k) for n, k in sorted(other, key=lambda x: -x[1]))]
+                  "、".join("%s（%d）" % (n, k) for n, k in sorted(other, key=lambda x: (-x[1], x[0])))]
     return "\n".join(lines) + "\n", len(full), total
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report", nargs="?", default=os.path.join(HERE, "覆盖统计.md"))
+    parser.add_argument("--main-only", action="store_true", help="只统计主包，排除本机扩展")
+    args = parser.parse_args()
     sys.path.insert(0, SRC)
     root = os.environ.get("YGODIY_MDPRO3") or str(Path(SCRIPT_ZIP).parents[1])
     try:
@@ -228,11 +234,16 @@ def main():
             return core.name(code) or str(code)
     except Exception:            # 没有 MDPro3 的卡片数据库时只写卡号
         names = None
-    library = scan_library(root)
-    text, full, total = report(library, lambda key: names(key[1]) if names else str(key[1]))
-    by_source = collections.Counter(key[0] for key in library)
+    if args.main_only:
+        library = scan(Path(root) / "Data/script.zip")
+        text, full, total = report(library, names)
+        by_source = {"Data/script.zip": total}
+    else:
+        library = scan_library(root)
+        text, full, total = report(library, lambda key: names(key[1]) if names else str(key[1]))
+        by_source = collections.Counter(key[0] for key in library)
     text += "\n## 本机脚本来源\n\n" + "\n".join(f"- `{path}` 共 {n} 份" for path, n in by_source.items()) + "\n"
-    out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "覆盖统计.md")
+    out = args.report
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
     print(text)

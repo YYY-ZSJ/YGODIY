@@ -53,3 +53,33 @@ def write(manifest, out_dir, assets, save_to, marks, verify, verify_lines):
                 shutil.copyfile(out, save_to)
             return True, lines, "已导出到 " + save_to, False
         return False, lines, "导出了，但不能安装：%s（卡包在 %s）" % (note, out), False
+
+
+def _verify_lines(vlines):
+    """把测试沙盒的验证输出换成卡包页上的说法：字段名的几种读法合成一行，加载结果逐张列出。"""
+    out, setname_bad, setname_seen = [], [], False
+    for line in vlines:
+        if line.startswith("      "):              # 上一行的细节（脚本报错、情景失败原因）
+            out.append(("×", "    " + line.strip().lstrip("×").strip()))
+            continue
+        head, _, rest = line.partition("  ")
+        rest = rest.strip()
+        if head.startswith("字段"):
+            setname_seen = True
+            if head == "字段失败":
+                setname_bad.append(rest)
+        elif head == "加载通过":
+            out.append(("√", "%s：脚本能被引擎加载，效果注册正常" % rest))
+        elif head == "加载失败":
+            out.append(("×", "%s：脚本加载出错" % rest))
+        elif head == "情景通过":
+            out.append(("√", "情景：%s" % rest))
+        elif head == "情景失败":
+            out.append(("×", "情景：%s" % rest))
+        else:                                       # 「—     某卡（没有脚本）」
+            name = line.lstrip("— ").strip().replace("（没有脚本）", "")
+            out.append(("·", "%s：没有脚本（没有效果的卡不需要）" % name))
+    head = [("×", "字段名：%s" % bad) for bad in setname_bad]
+    if setname_seen and not setname_bad:
+        head = [("√", "字段名在 MDPro3 里能显示（现在的版本和修好以后的版本都检查过）")]
+    return head + out

@@ -53,7 +53,8 @@ class ContextMeter(QObject):
             return
         record = ctl.record
         config = self.config(ctl.data["profiles"].get(ctl.data["active"]) or {}, record)
-        prefix = record.get("prefix") or {"system": ctl.system, "tools": ctl.operations.tools()}
+        from .request_context import capabilities
+        system, tools = capabilities(config, ctl.system, ctl.operations.tools(readonly=bool(record.get("analysis_only"))))
         messages = active_messages(record)
         draft = record.get("input", "")
         if draft:
@@ -66,13 +67,15 @@ class ContextMeter(QObject):
                 return
             self.panel.set_context(parts["total"], config["context_limits"], bool(record.get("compression")), parts)
             self._refresh_context_dialog()
-        ctl.files.submit(estimate_parts, prefix["system"], messages, prefix["tools"], config.get("token_ratio", 1), callback=counted)
+        ctl.files.submit(estimate_parts, system, messages, tools, config.get("token_ratio", 1), callback=counted)
 
     def request(self, info):
         ctl = self.controller
         if not ctl._target_exists() or ctl.answer is None:
             return
+        from .request_journal import sync_budget
         record, answer = ctl.target, ctl.answer
+        sync_budget(answer, info)
         record["requests"] = record.get("requests", []) + [info]
         record["usage"] = accumulate(record.get("usage"), info["usage"], info.get("cost"))
         answer["usage"] = accumulate(answer.get("usage"), info["usage"], info.get("cost"))

@@ -235,6 +235,11 @@ class MessageRow(QWidget):
         role.setAlignment(Qt.AlignRight if player else Qt.AlignLeft)
         role.setStyleSheet("color:#758296;font-size:11px;padding:0 4px;")
         body.addWidget(role)
+        self.task = QLabel()
+        self.task.setTextFormat(Qt.PlainText)
+        self.task.setWordWrap(True)
+        self.task.setStyleSheet("color:#23578a;background:#eaf3ff;border-radius:7px;padding:5px 9px;font-size:12px;")
+        body.addWidget(self.task)
         self.bubble = QFrame()
         self.bubble.setObjectName("ai_bubble")
         color, border = ("#e9f1ff", "#dbe7fb") if player else ("#ffffff", "#e5eaf2")
@@ -284,7 +289,7 @@ class MessageRow(QWidget):
         super().resizeEvent(event)
         available = self.width()
         limit = max(80, int(available * 0.85))
-        width = limit
+        width = available
         if self.player:
             text = self.content.text()
             width = min(limit, max(85, max((self.fontMetrics().horizontalAdvance(s) for s in text.splitlines()), default=0) + 30))
@@ -338,7 +343,7 @@ class MessageRow(QWidget):
         parts = entry.get("reasoning_parts", [])
         signature = (entry.get("text", ""), entry.get("status"), entry.get("note", ""), tuple(entry.get("events", [])),
                      entry.get("changes"), tuple((p.get("text"), p.get("seconds"), p.get("active")) for p in parts),
-                     entry.get("test_reports"), entry.get("verification"))
+                     entry.get("test_reports"), entry.get("verification"), entry.get("progress"))
         if signature == self.signature:
             return
         old = self.signature
@@ -360,6 +365,13 @@ class MessageRow(QWidget):
         else:
             self.content.setText(text)
         self.bubble.setVisible(bool(text) or (status == "streaming" and not parts))
+        progress = entry.get("progress", "")
+        show_task = bool(progress and status in ("streaming", "paused", "interrupted", "cancelled", "failed"))
+        self.task.setVisible(show_task)
+        if show_task:
+            prefix = {"paused": "已暂停", "streaming": "进行中"}.get(status, "已中断")
+            self.task.setText(prefix + " · " + progress)
+            self.task.setToolTip(" → ".join(entry.get("stages", [])))
         self.note.setText(note)
         self.note.setVisible(bool(note))
         self.note.setStyleSheet("color:%s;font-size:11px;padding:5px;" % ("#b65353" if status == "failed" else "#8b96a5"))

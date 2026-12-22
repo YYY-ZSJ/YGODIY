@@ -9,7 +9,7 @@ from PyQt5.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxL
 from .appearance import apply_control_fonts, apply_font
 from .field_rules import FIELD_LABELS
 STATE_LABELS = {"pending": "候选待应用", "applied": "已应用，可整批撤销", "undone": "已整批撤销", "rejected": "已放弃",
-                "partially_undone": "已撤销其余字段，保留手改"}
+                "superseded": "已有更新版本，仅供对比", "partially_undone": "已撤销其余字段，保留手改"}
 
 
 def value_text(value):
@@ -62,13 +62,20 @@ class ChangeDialog(QDialog):
 
     def _select(self, index):
         rows = self.entries[index:index + 1] if index >= 0 else []
-        self.text.setPlainText(full_text(dict(self.report, rows=rows)))
+        if rows and rows[0] is None:
+            from .drafts import comparison
+            self.text.setPlainText(comparison(self.report))
+        else:
+            self.text.setPlainText(full_text(dict(self.report, rows=rows)))
 
     def set_report(self, report):
         selected = self.selector.currentIndex()
         self.report, self.entries = report, []
         self.selector.blockSignals(True)
         self.selector.clear()
+        if report.get("previous_id"):
+            self.entries.append(None)
+            self.selector.addItem("与上一版比较 · 只看本轮变化")
         for row in report["rows"]:
             after = row.get("after")
             if isinstance(after, dict) and isinstance(after.get("卡片"), list):
@@ -92,7 +99,8 @@ class ChangeCard(QFrame):
         super().__init__(parent)
         self.setObjectName("ai_change_card")
         self.setStyleSheet("QFrame#ai_change_card{background:#edf3fd;border:1px solid #d5e2f5;border-radius:9px;}"
-                          "QPushButton{padding:5px 8px;border:1px solid #ccd9ee;border-radius:6px;background:white;color:#365985;}")
+                          "QPushButton{padding:5px 8px;border:1px solid #ccd9ee;border-radius:6px;background:white;color:#365985;}"
+                          "QPushButton:disabled{color:#8b96a5;background:#f5f7fa;}")
         root = QVBoxLayout(self)
         root.setContentsMargins(9, 8, 9, 8)
         self.heading, self.summary, self.notice = QLabel(), QLabel(), QLabel()
@@ -104,7 +112,9 @@ class ChangeCard(QFrame):
         self.summary.linkActivated.connect(self._target)
         self.notice.setStyleSheet("color:#a34a42;")
         row = QHBoxLayout()
+        row.setSpacing(4)
         self.details = QPushButton("完整预览")
+        self.details.setToolTip("查看本轮完整修改，有上一版时可对比变化")
         self.details.clicked.connect(self._details)
         row.addWidget(self.details)
         self.apply_button, self.reject_button, self.undo_button = QPushButton("应用整批"), QPushButton("放弃"), QPushButton("整批撤销")
@@ -127,7 +137,9 @@ class ChangeCard(QFrame):
         self.report = report
         state = report["state"]
         prefix = "自动应用 · " if report.get("auto") and state == "applied" else ""
-        self.heading.setText(prefix + STATE_LABELS.get(state, state))
+        version = report.get("version", 1)
+        self.heading.setText(f"第 {version} 版 · " + prefix + STATE_LABELS.get(state, state))
+        self.details.setText("对比预览" if report.get("previous_id") else "完整预览")
         rows = report["rows"]
         lines = [('<a href="%d">%s</a>' % (i, html.escape(r["target"])) if r.get("card_uid") else html.escape(r["target"]))
                  + " · " + html.escape(FIELD_LABELS.get(r["field"], r["field"])) for i, r in enumerate(rows[:4])]
@@ -138,7 +150,7 @@ class ChangeCard(QFrame):
         if any(r.get("note", "").startswith("该模式的设置") for r in rows):
             lines.append("该模式的设置不随卡片保存。")
         self.summary.setText("<br>".join(lines))
-        self.notice.setText(report.get("error", "") if report.get("available", True) else "历史批次只保留记录，不能跨重启应用或撤销。")
+        self.notice.setText(report.get("error", "") if report.get("available", True) else "此历史批次未安全恢复，仅保留预览。")
         self.notice.setVisible(bool(self.notice.text()))
         self.apply_button.setVisible(state == "pending")
         self.reject_button.setVisible(state == "pending")

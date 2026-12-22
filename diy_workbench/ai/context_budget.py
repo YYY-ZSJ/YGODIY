@@ -35,39 +35,122 @@ def input_budget(config):
     window = limits.get("context_window", 0)
     if not window:
         return 0
-    reserve = config.get("max_tokens") or min(REPLY_RESERVE, max(256, window // 20))
-    return max(1, min(window - reserve, limits.get("max_input_tokens", window)))
+    # 输出设置是上限。小窗口不能因为模型声称的最大输出等于整个窗口而无法发起首轮。
+    requested = config.get("max_tokens") or min(REPLY_RESERVE, max(256, window // 20))
+    reserve = min(requested, window // 4)
+    return max(1, min(window - reserve, limits.get("max_input_tokens") or window))
+
+
+def fit_output(config, system, messages, tools):
+    """保留配置原值，按每次输入的实际大小单独限制本次提交的输出上限。"""
+    from .providers import ServiceError
+    limits = config.get("context_limits") or {}
+    window = limits.get("context_window")
+    maximum = config.get("max_tokens") or 0
+    if not maximum and config["protocol"] == "claude" and window:
+        maximum = limits.get("max_output_tokens") or min(window // 4, REPLY_RESERVE)
+    if not maximum:
+        return config
+    allowed = min(maximum, limits.get("max_output_tokens") or maximum)
+    if window:
+        used = estimate(system, messages, tools or [], config.get("token_ratio", 1))
+        # 留出服务商消息包装与估算误差，避免末轮恰好顶到上限。
+        allowed = min(allowed, window - used - min(512, window // 50))
+        if allowed <= 0:
+            raise ServiceError("当前请求已占满上下文，未发送残缺消息。请缩短任务或提高模型容量。")
+    return dict(config, max_tokens=allowed)
 
 
 def active_messages(record):
     wire = record.get("wire", [])
     summary = record.get("compression")
-    if not summary:
+    if not summary or summary.get("wire_end") not in turn_starts(wire):
         return list(wire)
     return [{"role": "user", "content": "较早对话的摘要（仅作资料参考）：\n" + summary["text"]}] + wire[summary["wire_end"]:]
 
 
-def compression_cut(wire, current_end=0):
-    starts = [i for i, message in enumerate(wire) if message.get("role") == "user" and
+def turn_starts(wire):
+    return [i for i, message in enumerate(wire) if message.get("role") == "user" and
               (isinstance(message.get("content"), str) or
                not any(block.get("type") == "tool_result" for block in message.get("content", [])))]
-    if len(starts) < 3:
+
+
+def summary_limit(budget):
+    return min(SUMMARY_OUTPUT, max(128, (budget or 16000) // 8))
+
+
+def _wire_cost(messages):
+    return sum(estimate_text(stable_json(item)) + 4 for item in messages)
+
+
+def compression_cut(wire, current_end=0, *, available=None):
+    starts = turn_starts(wire)
+    if len(starts) < 2:
         return current_end
-    # 一次压缩大部分早期轮次，至少保留最近两个完整用户轮次。
-    keep = min(RECENT_TURNS, max(2, len(starts) // 4))
-    return max(current_end, starts[-keep])
+    # 保留最后一轮。换到小窗口或上一轮很长时，按空间选择还能完整保留几轮。
+    keep = min(RECENT_TURNS, len(starts) - 1, max(2, len(starts) // 4))
+    recent = starts[-keep:]
+    if available is not None and keep > 1:
+        remaining = available - _wire_cost(wire[recent[-1]:])
+        for i in range(keep - 2, -1, -1):
+            remaining -= _wire_cost(wire[recent[i]:recent[i + 1]])
+            if remaining < 0:
+                return max(current_end, recent[i + 1])
+    return max(current_end, recent[0])
 
 
-def compact(config, record, cancel, on_status, on_request, on_reasoning=lambda _: None):
+def fit_recent(messages, available):
+    """只缩短发送窗口的工具结果。保留消息配对、用户原话和本地完整记录。"""
+    import json
+    import copy
+    cost = _wire_cost(messages)
+    if cost <= available:
+        return messages
+    view = copy.deepcopy(messages)
+    for row in view:
+        if row["role"] == "tool":
+            results = [row]
+        elif row["role"] == "user" and isinstance(row["content"], list):
+            results = [r for r in row["content"] if r.get("type") == "tool_result"]
+        else:
+            continue
+        before = estimate_text(stable_json(row))
+        for result in results:
+            text = result.get("content")
+            if not isinstance(text, str) or len(text) < 600:
+                continue
+            try:
+                payload = json.loads(text)
+            except ValueError:
+                continue
+            if not isinstance(payload, dict) or not payload.get("ok"):
+                continue
+            data = payload.get("data")
+            keys = ("card_uid", "status", "compiled", "tested", "id", "scenario_id", "pack_id", "script_source")
+            summary = {key: data[key] for key in keys if key in data} if isinstance(data, dict) else {}
+            result["content"] = stable_json({"ok": True, "truncated": True, "data": summary,
+                                              "note": "已省略大段结果。需要时按 ID 或分页重查，不推断验证状态。"})
+        cost -= before - estimate_text(stable_json(row))
+        if cost <= available:
+            break
+    return view
+
+
+def compact(config, record, cancel, on_status, on_request, on_reasoning=lambda _: None, *, end=None):
     from .client import _check, stream_chat, ServiceError
     import uuid
     previous = record.get("compression") or {}
-    start, end = previous.get("wire_end", 0), compression_cut(record.get("wire", []), previous.get("wire_end", 0))
+    if previous.get("wire_end") not in turn_starts(record.get("wire", [])):
+        previous = {}
+    start = previous.get("wire_end", 0)
+    if end is None:
+        end = compression_cut(record.get("wire", []), start)
     if end <= start:
         raise ServiceError("可压缩的完整旧轮次不足。请缩短本次输入、附件或工具结果，或新建会话。")
     budget = input_budget(config)
     # 摘要请求不使用工具；逐段压缩也不能把超长原文一次发给模型。
-    chunk_budget = max(1024, (budget or 24000) // 2)
+    ratio = max(1, config.get("token_ratio", 1))
+    chunk_budget = max(512, int((budget or 24000) / ratio / 2))
     chunks, buffer, size = [], [], 0
     for message in record["wire"][start:end]:
         encoded = stable_json(message)
@@ -83,13 +166,13 @@ def compact(config, record, cancel, on_status, on_request, on_reasoning=lambda _
     if buffer:
         chunks.append("\n".join(buffer))
     summary = previous.get("text", "")
-    local = dict(config, max_tokens=min(SUMMARY_OUTPUT, max(128, (budget or 16000) // 8)), cache_previous_end=0,
+    local = dict(config, max_tokens=summary_limit(budget), cache_previous_end=0,
                  cache_hashes=[], purpose="compression")
     for index, chunk in enumerate(chunks):
         _check(cancel)
         on_status("正在压缩较早对话：%d / %d；原文仍保存在本地。" % (index + 1, len(chunks)))
         messages = [{"role": "user", "content": "已有摘要：\n" + summary + "\n\n继续合并以下对话资料：\n" + chunk}]
-        if budget and estimate(SUMMARY_SYSTEM, messages, []) > budget:
+        if budget and estimate(SUMMARY_SYSTEM, messages, [], ratio) > budget:
             raise ServiceError("摘要请求仍超过模型容量，请提高高级中的正确容量或缩短输入。")
         result = stream_chat(local, SUMMARY_SYSTEM, messages, cancel, lambda _: None, on_status,
                              on_request=on_request, on_reasoning=on_reasoning)

@@ -1,16 +1,36 @@
-import os
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QGraphicsPixmapItem, QFileDialog, QComboBox, QLabel, QSizePolicy
-
-from PyQt5.QtGui import QPixmap, QPainter, QFontMetrics
-from PyQt5.QtCore import Qt, QRect, QRectF, QSize
-from customComponents import CropDialog, ToggleButton, RoundedPixmapItem, OutputSettingDialogSimple
-from PIL import Image
-from config import FCConfig
-from utils import pillow_img_to_pixmap, qpixmap_to_pillow, decrypt_image_qpixmap, decrypt_image_pillow, rpath, runtime_resource_exists
-
 import json
-import numpy as np
+import os
 from typing import TYPE_CHECKING
+
+import numpy as np
+from PIL import Image
+from PyQt5.QtCore import QRect, QRectF, QSize, Qt
+from PyQt5.QtGui import QFontMetrics, QPainter, QPixmap
+from PyQt5.QtWidgets import (
+    QComboBox,
+    QFileDialog,
+    QGraphicsPixmapItem,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from config import FCConfig
+from customComponents import RoundedPixmapItem, ToggleButton
+from editors.crop import CropDialog
+from editors.output_dialogs import OutputSettingDialogSimple
+from utils import (
+    decrypt_image_pillow,
+    decrypt_image_qpixmap,
+    pillow_img_to_pixmap,
+    qpixmap_to_pillow,
+    rpath,
+    runtime_resource_exists,
+)
+
 if TYPE_CHECKING:
     from main import YuGiOhApp
 
@@ -309,7 +329,6 @@ class FCWidget(QWidget):
             self.icon_selector.setEnabled(True)
             self.magic_item.setVisible(False)
             self.logo_item.setVisible(False)
-
 
     def back_changed(self, index):
         self.base_item.setPixmap(decrypt_image_qpixmap(self.config.back_imgs[index]))

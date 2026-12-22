@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+from blocks import CUSTOM_BLOCKS
 from blocks.catalog import BLOCKS, effect_codes
 from blocks.script.calls import BY_BLOCK, arguments
 
@@ -16,7 +17,7 @@ def encoded(value):
 def full_catalog():
     enums, lines = {}, []
     for block in sorted(BLOCKS.values(), key=lambda item: item.key):
-        if block.key in ("raw", "custom_effect"):
+        if block.key in CUSTOM_BLOCKS:
             continue
         if block.key in BY_BLOCK:
             api = BY_BLOCK[block.key]
@@ -55,5 +56,7 @@ def examples():
 
 
 def reference():
-    rules = Path(__file__).with_name("block_guide.md").read_text(encoding="utf-8")
-    return "\n\n".join((rules, full_catalog(), examples()))
+    """仅常驻普通效果的名称索引。低层接口、参数和整树范例按需查。"""
+    rows = [f"{item.key} {item.label}" for item in BLOCKS.values()
+            if item.key not in CUSTOM_BLOCKS and not item.key.startswith("ls_")]
+    return "常用积木 ID 和名称，未列出的接口也可检索：\n" + "\n".join(rows)

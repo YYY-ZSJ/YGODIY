@@ -128,7 +128,8 @@ class TokenManager:
                     self.editor.fields.show_item(tree, tree.currentItem())
                     return
             if operation == "edit" and entry.get("card") is tab and not entry.get("attached") and not values["standalone"]:
-                self.project.manager._save_current_snapshot(full=True)
+                if not self.project.manager._save_current_snapshot(full=True):
+                    raise ValueError("无法取得衍生物的最新卡片数据，请稍后重试。")
             self.project.flush()
             selected = self.apply(pack, tab, node, operation, key, entry, values)
         except ValueError as error:
@@ -211,7 +212,7 @@ class TokenManager:
             pack["diy"]["tokens"].remove(doc)
             pack["tabs"].append(doc)
         else:
-            from card_tabs import _externalize_image_data
+            from editors.tab_storage import _externalize_image_data
             _externalize_image_data(doc["data"])
             self.project.remove({"kind": "card", "pack_id": self.project.pack_id(pack), "document": doc})
             pack.setdefault("diy", {}).setdefault("tokens", []).append(doc)

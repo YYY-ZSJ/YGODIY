@@ -3,7 +3,7 @@
 MODE_CODES = {"OCG/TCG": "o", "Rush Duel": "r", "超速决斗(Rush Duel)": "r", "RD": "r", "游戏王漫画卡": "m", "漫画卡": "m", "DIY 工作台": "d",
               "旧版卡": "p", "场地中心卡": "f", "卡背": "b"}
 MODIFY_TOOLS = {"set_card_fields", "set_effect_blocks", "new_card", "copy_card", "new_pack", "copy_pack", "write_test_scenario", "run_sandbox_test",
-                "set_effect_text", "write_custom_lua", "write_card_script", "set_card_data"}
+                "edit_block", "repair_effect", "set_effect_text", "write_custom_lua", "write_card_script", "set_card_data"}
 
 
 def _mode(value):
@@ -13,7 +13,7 @@ def _mode(value):
 def _snapshot(data):
     if "fields" not in data:
         return data
-    result = {key: data[key] for key in ("card_uid", "card_label", "fields", "labels", "session_fields", "candidate", "test_progress") if key in data}
+    result = {key: data[key] for key in ("card_uid", "card_label", "fields", "labels", "session_fields", "candidate", "test_progress", "script_source", "effect_count", "memory", "version") if key in data}
     result["mode"] = _mode(data.get("mode"))
     if data.get("storage_scope") == "editor_session":
         result["scope"] = "editor"
@@ -56,7 +56,7 @@ def for_model(name, result):
                 value["name"] = next((card.get(key) for key in ("sc_name", "cn_name", "jp_name", "en_name") if card.get(key)), "")
                 cards.append(value)
             data = {"total": data.get("total"), "cards": cards}
-        if name == "run_sandbox_test":
+        if name in ("run_sandbox_test", "repair_effect") and "results" in data:
             data["results"] = [{k: v for k, v in r.items() if k not in ("questions", "log", "revision", "scenario_revision")}
                                for r in data.get("results", [])]
             for item, original in zip(data["results"], result["data"].get("results", [])):
@@ -65,7 +65,7 @@ def for_model(name, result):
         if "verification" in data:
             proof = data["verification"]
             data["verification"] = {k: proof[k] for k in ("passed", "total", "verified", "notice") if k in proof}
-            data["verification"]["requirements"] = [{k: row[k] for k in ("effect", "template", "status")} for row in proof.get("requirements", [])]
+            data["verification"]["requirements"] = [{k: row[k] for k in ("effect", "template", "status", "missing") if k in row} for row in proof.get("requirements", [])]
             data["verification"]["unverified_scenarios"] = [{k: row[k] for k in ("id", "status")} for row in proof.get("unverified_scenarios", [])]
     elif name == "list_modes" and isinstance(data, list):
         data = [row["id"] for row in data]

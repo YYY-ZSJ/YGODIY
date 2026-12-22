@@ -4,10 +4,14 @@ import copy
 import hashlib
 import json
 
-from .test_templates import TEMPLATES, apply_template, required
+from ygopack.cardinfo import thin_card
+
+from .test_templates import TEMPLATES, apply_template, effect_texts, required
 
 MAX_SCENARIOS = 60
 MAX_INTENTS = 30
+# 编译规则、实体选择或选区应答改变后，旧记录不能沿用。
+DUEL_REVISION = "4.5"
 CHECKS = {"count", "lp", "atk", "def", "level", "disabled", "faceup", "overlay", "counter", "event", "drawn", "offered"}
 COMMANDS = {"activate", "summon", "spsummon", "mset", "sset", "reposition", "attack", "battle", "main2", "end_turn", "flip"}
 ZONES = {"deck", "hand", "grave", "banished", "extra", "mzone", "szone", "fzone", "pzone"}
@@ -38,15 +42,7 @@ def scenario_revision(scene, document=None):
 
 
 def revision(document):
-    fields = ("name", "effect_text", "lb_text", "cardpass", "card_type", "call_way", "extra1", "extra2",
-              "level", "rank", "ATK", "DEF", "attribute", "race", "mt_type")
-    diy = document.get("diy") or {}
-    value = {"card_uid": document.get("_card_uid"), "data": {k: document.get("data", {}).get(k) for k in fields},
-             "blocks": diy.get("blocks"), "setcodes": diy.get("setcodes", [])}
-    for key in ("design_text", "script", "alias", "alias_mode", "effect"):
-        if diy.get(key):
-            value[key] = diy[key]
-    return digest(value)
+    return digest([DUEL_REVISION, thin_card(document)])
 
 
 def suite(document):
@@ -145,29 +141,54 @@ def _field(field, names):
                 raise ValueError("field.%s.%s卡片过多。" % (player, zone))
 
 
+def _selection(item, path):
+    if type(item.get("player", 0)) is not int or item.get("player", 0) not in (0, 1):
+        raise ValueError(f"{path}.player 须为 0 或 1。")
+    if "effect" in item and (type(item["effect"]) is not int or not 1 <= item["effect"] <= 20):
+        raise ValueError(f"{path}.effect 须为 1～20 的编号。")
+    zone = item.get("from", item.get("in"))
+    if zone is not None and zone not in ZONES:
+        raise ValueError(path + " 需要已知的卡片区域。")
+    if "seq" in item:
+        limit = {"mzone": 7, "szone": 8, "pzone": 2, "fzone": 1}.get(zone, 256)
+        if type(item["seq"]) is not int or not 0 <= item["seq"] < limit:
+            raise ValueError(f"{path}.seq 超出范围，序号从 0 开始。")
+
+
+def _choice(value, names, path):
+    _reference(value, names, path)
+    if isinstance(value, dict):
+        if set(value) - {"ref", "player", "in", "seq"} or value.get("player", 0) not in (0, 1):
+            raise ValueError(path + " 只接受 ref、player、in 和 seq。")
+        _selection(value, path)
+
+
 def _intents(intents, names):
     if not isinstance(intents, list) or len(intents) > MAX_INTENTS:
         raise ValueError("intents须为最多30个意图的数组。")
     for index, intent in enumerate(intents):
         if not isinstance(intent, dict) or intent.get("do") not in COMMANDS or set(intent) - {
-                "do", "card", "player", "from", "effect", "choose", "decline", "method", "by", "target", "option"}:
+                "do", "card", "player", "from", "seq", "effect", "choose", "decline", "method", "by", "target", "option"}:
             raise ValueError("intents[%d]：只写发动/召唤/翻开等意图，不写select/yes/no底层动作。" % index)
-        if intent.get("player", 0) not in (0, 1):
-            raise ValueError("intent.player须为0或1。")
+        if "decline" in intent and (type(intent["decline"]) is not bool or intent["do"] not in ("activate", "flip")):
+            raise ValueError("只有发动和反转意图可以用布尔值 decline。")
         if intent["do"] not in {"battle", "main2", "end_turn"} and "card" not in intent:
             raise ValueError("intents[%d].card缺失。" % index)
         if intent["do"] == "flip" and (intent.get("method") not in {"summon", "battle", "effect"} or
                 (intent["method"] != "summon" and "by" not in intent)):
             raise ValueError("flip须填method，battle/effect还须填by。")
-        if "effect" in intent and (type(intent["effect"]) is not int or not 1 <= intent["effect"] <= 20):
-            raise ValueError("intent.effect须为1～20的编号。")
-        for key in ("card", "target", "by"):
+        _selection(intent, "intent")
+        if "target" in intent:
+            _choice(intent["target"], names, "intent.target")
+        for key in ("card", "by"):
             if key in intent:
+                if isinstance(intent[key], dict):
+                    raise ValueError(f"intent.{key} 须填引用名或卡号，来源区域和序号请单独填写 from、seq。")
                 _reference(intent[key], names, "intents[%d].%s" % (index, key))
         if not isinstance(intent.get("choose", []), list) or len(intent.get("choose", [])) > 30:
             raise ValueError("choose须为引用数组。")
         for card in intent.get("choose", []):
-            _reference(card, names, "choose")
+            _choice(card, names, "choose")
 
 
 def _expectations(expectations, names):
@@ -176,8 +197,15 @@ def _expectations(expectations, names):
     for index, check in enumerate(expectations):
         if not isinstance(check, dict) or check.get("check") not in CHECKS or len({"eq", "ge", "le"}.intersection(check)) != 1:
             raise ValueError("expect[%d]须为已开放检查并且只填eq/ge/le中的一项。" % index)
-        if set(check) - {"check", "player", "card", "in", "eq", "ge", "le", "as", "name", "effect", "from", "counter"}:
+        if set(check) - {"check", "player", "card", "in", "seq", "eq", "ge", "le", "as", "name", "effect", "from", "counter"}:
             raise ValueError("expect[%d]含未知字段。" % index)
+        _selection(check, "expect")
+        key = next(k for k in ("eq", "ge", "le") if k in check)
+        if check["check"] in {"disabled", "faceup", "offered", "win"}:
+            if key != "eq" or type(check[key]) is not bool:
+                raise ValueError(f"expect[{index}] 的状态检查须使用 eq 和布尔值 true 或 false。")
+        elif type(check[key]) is not int:
+            raise ValueError(f"expect[{index}] 的数值预期须为整数。")
         if check["check"] in {"count", "atk", "def", "level", "faceup", "disabled", "overlay"} and (
                 (check["check"] == "count" and check.get("in") not in ZONES) or (check["check"] != "count" and "card" not in check)):
             raise ValueError("count须填区域in；数值及卡片状态检查须填card。")
@@ -188,12 +216,15 @@ def _expectations(expectations, names):
             check["counter"] = counter_code(check.get("counter"))
         elif "counter" in check:
             raise ValueError("只有指示物数量检查可以填写 counter。")
-        if check.get("in") is not None and check["in"] not in ZONES:
-            raise ValueError("expect.in包含未知区域。")
         if "card" in check:
+            if isinstance(check["card"], dict):
+                raise ValueError("expect.card 须填引用名或卡号，区域和序号请单独填写 in、seq。")
             _reference(check["card"], names, "expect.card")
-        if check.get("check") == "offered" and check.get("as") not in OFFERED:
-            raise ValueError("offered.as取值无效。")
+        if check["check"] == "offered":
+            if check.get("as") not in OFFERED:
+                raise ValueError("offered.as取值无效。")
+            if check["as"] != "battle_phase" and "card" not in check:
+                raise ValueError("offered 须指定要检查的卡片 card。")
         if check.get("check") == "event":
             from .messages import NAMES
             if check.get("name") not in NAMES.values():
@@ -209,12 +240,11 @@ def _parameters(result, field):
     if type(params.get("limit", 1)) is not int or not 1 <= params.get("limit", 1) <= 20:
         raise ValueError("parameters.limit须为1～20。")
     availability = params.get("availability", {})
-    if not isinstance(availability, dict) or set(availability) - {"card", "player", "as", "effect", "from"}:
-        raise ValueError("parameters.availability只收card/player/as/effect/from。")
+    if not isinstance(availability, dict) or set(availability) - {"card", "player", "as", "effect", "from", "seq"}:
+        raise ValueError("parameters.availability只收card/player/as/effect/from/seq。")
+    _selection(availability, "availability")
     if availability.get("as", "activate") not in OFFERED - {"battle_phase"}:
         raise ValueError("parameters.availability.as须为activate/chain等已开放操作。")
-    if "effect" in availability and (type(availability["effect"]) is not int or not 1 <= availability["effect"] <= 20):
-        raise ValueError("parameters.availability.effect须为1～20。")
     if result["template"] in {"same_name_only", "count_exceeded", "condition_unmet", "no_target", "insufficient_cost"}:
         actor = availability.get("card", "self")
         zones = field.get(str(availability.get("player", 0)), {})
@@ -222,6 +252,17 @@ def _parameters(result, field):
         present = any((c.get("ref") if isinstance(c, dict) else c) == actor for z in eligible for c in zones.get(z, []))
         if not present:
             raise ValueError("不能把发动者漏放或只放进卡组后证明不能发动；请在availability.from对应区域布置发动者。")
+
+
+def _matches_basis(text, number, basis):
+    for n, body, header in effect_texts(text):
+        if n != number:
+            continue
+        if basis in body or body.strip() and body.strip() in basis or basis in header:
+            return True
+        if any(k == n and part.strip() and part in body for k, part, _ in effect_texts(basis)):
+            return True
+    return False
 
 
 def validate(value, text):
@@ -234,10 +275,12 @@ def validate(value, text):
     for key, limit in (("id", 80), ("name", 160), ("basis", 2000)):
         if not isinstance(result.get(key), str) or not 0 < len(result[key]) <= limit:
             raise ValueError("scenario.%s为空或过长。" % key)
-    if result["basis"] not in text:
+    if not result["basis"].strip() or result["basis"] not in text:
         raise ValueError("scenario.basis须为当前效果原文中的连续片段。")
     if type(result.get("effect")) is not int or not 1 <= result["effect"] <= 20:
         raise ValueError("scenario.effect须为1～20的编号。")
+    if not _matches_basis(text, result["effect"], result["basis"].strip()):
+        raise ValueError("scenario.basis 须引用该编号的效果或共用限制，不能引用其他效果。")
     if result.get("template") not in TEMPLATES:
         raise ValueError("scenario.template须为：" + "/".join(TEMPLATES))
     lp = result.get("lp", [8000, 8000])
@@ -256,22 +299,40 @@ def validate(value, text):
     return result
 
 
+def matches_result(result, document, scene, *, current=None):
+    uid = document.get("_card_uid")
+    return (result.get("scenario_id") == scene["id"]
+            and result.get("effect", scene["effect"]) == scene["effect"]
+            and result.get("template", scene["template"]) == scene["template"]
+            and (not uid or result.get("card_uid", uid) == uid)
+            and result.get("revision") == (current or revision(document))
+            and result.get("scenario_revision") == scenario_revision(scene, document))
+
+
 def coverage(document, tests=None):
     tests = tests if tests is not None else suite(document)
     current = revision(document)
     results = {r["scenario_id"]: r for r in tests.get("results", [])}
     def state(scene):
         result = results.get(scene["id"], {})
-        if result and (result.get("revision") != current or result.get("scenario_revision") != scenario_revision(scene, document)):
+        if result and not matches_result(result, document, scene, current=current):
             return "过期"
         return result.get("status", "未验证")
+    from .effect_requirements import analyze
+    from .evidence import missing_evidence
     rows = []
-    for need in required(intent_text(document)):
+    text = intent_text(document)
+    specs = {r["effect"]: r for r in analyze(text)}
+    for need in required(text):
         scenes = [s for s in tests["scenarios"] if s["effect"] == need["effect"] and s["template"] == need["template"]]
         states = [state(scene) for scene in scenes]
         status = ("失败" if "失败" in states else "过期" if "过期" in states else
                   "通过" if states and all(s == "通过" for s in states) else "未验证")
-        rows.append(dict(need, status=status))
+        proofs = [results[s["id"]].get("effect_proof", {}) for s in scenes if state(s) == "通过"]
+        missing = missing_evidence(need, specs[need["effect"]], proofs)
+        if status == "通过" and missing:
+            status = "未验证"
+        rows.append(dict(need, status=status, missing=missing))
     outstanding = [{"id": s["id"], "name": s["name"], "basis": s["basis"], "status": state(s)}
                    for s in tests["scenarios"] if state(s) != "通过"]
     return {"requirements": rows, "passed": sum(r["status"] == "通过" for r in rows),

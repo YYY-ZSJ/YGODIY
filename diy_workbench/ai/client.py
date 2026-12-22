@@ -68,7 +68,9 @@ def _record_result(result, metrics, config, system, messages, tools, when, compl
                           {"usage": usage, "usage_known": completed is not None and result.usage_known}, when)
     info.update(timing, completed=completed is not None, truncated=bool(completed and completed.get("truncated")),
                 finished_at=datetime.now(timezone.utc).isoformat())
+    from .task_progress import request_stage
     info["actual_model"] = result.model
+    info["stage"] = request_stage(config, completed)
     budget = config["_task_budget"]
     budget.record(info)
     if budget.limit:
@@ -100,6 +102,8 @@ def stream_chat(config, system, messages, cancel, on_text, on_status, probe=Fals
         raise ServiceError(error)
     config = for_task(config)
     budget = config["_task_budget"]
+    from .context_budget import fit_output
+    config = fit_output(config, system, messages, tools)
     with (session_factory or requests.Session)() as http:
         _check(cancel)
         if config["protocol"] == "claude" and not config.get("max_tokens"):

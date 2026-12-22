@@ -158,6 +158,17 @@ class Duel:
                         and self.core.card_type(entry["code"]) & TYPE_PENDULUM)
         return False
 
+    @staticmethod
+    def at_slot(entry, zone, seq):
+        """场地区与灵摆区占用魔陷区的格子，外部编号与布场时一致。"""
+        if seq is None:
+            return True
+        if zone == "pzone":
+            return seq in range(len(PENDULUM_SLOTS)) and entry.get("sequence") == PENDULUM_SLOTS[seq]
+        if zone == "fzone":
+            return seq == 0 and entry.get("sequence") == FIELD_SLOT
+        return entry.get("sequence") == seq
+
     def query(self, player, zone):
         """返回某玩家某区域的卡：[{"code", "sequence", "position", "level", "atk", "def", "overlay", "disabled"}]。
         查询结果按标志位从低到高排列：卡号、位置、等级、攻击力、守备力、超量素材、状态。"""

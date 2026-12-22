@@ -1,5 +1,6 @@
 """导入时只对传入的卡片改号。无法确定手写脚本含义时，保留原稿并给出冲突位置。"""
 from ygopack import cardinfo
+from blocks import CUSTOM_BLOCKS
 from blocks.compile import walk
 from ygopack.string_names import SET_BASE_MASK
 from . import counter_catalog, pack_cards, project_numbers, setnames, store, token_catalog
@@ -10,7 +11,7 @@ _CARD_FILTERS = {"name_as", "f_name", "f_prev_name", "f_lists_code", "environmen
 def has_script(pack):
     for doc in project_numbers.documents(pack):
         diy = doc.get("diy") or {}
-        if diy.get("script") or any(node["block"] in ("ls_program", "raw", "custom_effect")
+        if diy.get("script") or any(node["block"] in ("ls_program", *CUSTOM_BLOCKS)
                                     for node in walk([diy.get("blocks"), diy.get("tests"), diy.get("effect")])):
             return True
     return False
@@ -27,7 +28,7 @@ def check_script_renumber(pack, changes):
         for node in walk([diy.get("blocks"), diy.get("tests")]):
             if node["block"] == "ls_program":
                 scripts.append(render(node))
-            elif node["block"] in ("raw", "custom_effect"):
+            elif node["block"] in CUSTOM_BLOCKS:
                 scripts.extend((node.get("lua"), node.get("helpers")))
         for script in filter(None, scripts):
             masked = masked_code(script)

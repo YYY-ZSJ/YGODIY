@@ -46,6 +46,68 @@ class BlockGuideTest(unittest.TestCase):
         self.assertIn("aux.dabcheck", result["lua"])
         self.assertIn("属性不同的2", result["desc"])
 
+    def test_timing_and_new_blocks_in_editor(self):
+        from PyQt5.QtWidgets import QApplication
+        from blocks.catalog import new
+        from .block_editor import BlockEditor, CheckCombo, ROLE_NODE
+
+        self.app = QApplication.instance() or QApplication([])
+        editor = BlockEditor()
+        self.addCleanup(editor.close)
+        effect = new("effect", type="trigger_o", event="to_grave", operation=[new("rank_up")])
+        effect.pop("timing")
+        editor.load({"schema": SCHEMA, "card": {"code": 100098110, "kind": "monster"}, "effects": [effect]})
+        palette = {it.data(0, ROLE_NODE) for _, it in editor.palette.blocks()}
+        self.assertTrue({"rank_up", "this_attacker", "lua_condition", "f_lua", "disable_card"} <= palette)
+        head = editor.tree.topLevelItem(0)
+        editor.tree.setCurrentItem(head)
+        fields = editor.fields.inputs
+        timing = fields["timing"]
+        self.assertEqual(timing.currentData(), "auto")
+        self.assertTrue(timing.isEnabled())
+        timing.setCurrentIndex(timing.findData("when"))
+        self.assertNotIn("EFFECT_FLAG_DELAY", editor.lua.toPlainText())
+        self.assertIn("送去墓地时", editor.zh.toPlainText())
+        event = fields["event"].findChild(CheckCombo)
+        event.toggle(event.findData("attack"))
+        self.assertIn("自动", editor.problems.toPlainText())
+        timing.setCurrentIndex(timing.findData("auto"))
+        self.assertFalse(timing.isEnabled())
+        event.toggle(event.findData("attack"))
+        self.assertTrue(timing.isEnabled())
+        timing.setCurrentIndex(timing.findData("if"))
+        self.assertIn("EFFECT_FLAG_DELAY", editor.lua.toPlainText())
+        self.assertIn("送去墓地的场合", editor.zh.toPlainText())
+        saved = editor.card()
+        editor.load(saved)
+        self.assertEqual(editor.card(), saved)
+        self.assertEqual(saved["effects"][0]["timing"], "if")
+
+    def test_expression_edit_rebuilds_preview(self):
+        from PyQt5.QtWidgets import QApplication
+        from blocks.catalog import new
+        from .block_editor import BlockEditor, ROLE_NODE
+
+        self.app = QApplication.instance() or QApplication([])
+        editor = BlockEditor()
+        self.addCleanup(editor.close)
+        eff = new("effect", type="ignition", condition=[new("lua_condition")], operation=[new("draw")])
+        editor.load({"schema": SCHEMA, "card": {"code": 100098110, "kind": "monster"}, "effects": [eff]})
+        head = editor.tree.topLevelItem(0)
+        slot = next(head.child(i) for i in range(head.childCount()) if head.child(i).data(0, ROLE_NODE)[0] == "condition")
+        editor.tree.setCurrentItem(slot.child(0))
+        inputs = editor.fields.inputs
+        inputs["lua"].setPlainText("Duel.Draw(tp, 1, REASON_EFFECT)>0")
+        self.assertIn("只读查询", editor.problems.toPlainText())
+        inputs["zh"].setText("自己基本分在4000以下")
+        inputs["lua"].setPlainText("Duel.GetLP(tp)<=4000")
+        self.assertIn("自己基本分在4000以下", editor.zh.toPlainText())
+        self.assertIn("Duel.GetLP(tp) <= 4000", editor.lua.toPlainText())
+        self.assertEqual(editor.problems.toPlainText(), "没有问题")
+        saved = editor.card()
+        editor.load(saved)
+        self.assertEqual(editor.card(), saved)
+
     def test_every_block_has_a_lesson_and_usable_slot_links(self):
         notes = read_notes()
         self.assertEqual(set(notes), set(BLOCKS))

@@ -40,7 +40,7 @@ def scene(field, intents, expect, **fixtures):
                 field=field, intents=intents, expect=expect, virtual_cards=fixtures)
 
 
-class PackEffects(unittest.TestCase):
+class PackDuelCase(unittest.TestCase):
     def run_scene(self, cards, case):
         doc = pack_cards.with_inputs(pack_cards.thin_card(cards[0]), {"tabs": cards}, [case])
         core = regression_core()
@@ -52,6 +52,26 @@ class PackEffects(unittest.TestCase):
         result = self.run_scene(cards, case)
         self.assertEqual(result["status"], "通过", (result["errors"], result.get("log")))
         return result
+
+
+class PackEffects(PackDuelCase):
+    def test_link_arrows_invalidate_sandbox_results(self):
+        from sandbox.test_data import coverage, revision
+        from ygopack import cardinfo
+        link = dict(MON, type=cardinfo.TYPE_LINK | cardinfo.TYPE_MONSTER | cardinfo.TYPE_EFFECT, level=2)
+        link["def"] = 0x42
+        amount = new("math", op="*", left=[new("link_of", card=[new("this_card")])], right=[new("num", value=100)])
+        card = tab(MAIN, "连接", link, action("ignition", new("damage", player="opp", amount=[amount])))
+        case = scene({"0": {"mzone": ["self"]}}, [activate("self")], [{"check": "lp", "player": 1, "eq": 7800}])
+        result = self.passes([card], case)
+        result.update(scenario_id=case["id"], revision=revision(card), scenario_revision=scenario_revision(case, card))
+        tests = {"scenarios": [case], "results": [result]}
+        self.assertFalse(coverage(card, tests)["unverified_scenarios"])
+        card["data"]["link_status"][2] = True
+        self.assertEqual(coverage(card, tests)["unverified_scenarios"][0]["status"], "过期")
+        self.assertEqual(self.run_scene([card], case)["status"], "失败")
+        case["expect"][0]["eq"] = 7700
+        self.passes([card], case)
 
     def test_backrow_effect_requires_matching_type_and_space(self):
         for mode, other in [("as_spell", "as_trap"), ("as_trap", "as_spell")]:

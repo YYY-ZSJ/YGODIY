@@ -331,6 +331,11 @@ class CodePage(QWidget):
         self.results.itemClicked.connect(self._jump)
         root.addWidget(self.results)
         self.card_key = None
+        self.editor.textChanged.connect(self._clear_results)
+
+    def _clear_results(self):
+        if self.results.count():
+            self.show_lines([])
 
     def _arrange_buttons(self):
         """放不下时换行，按钮文字不能被裁掉。"""

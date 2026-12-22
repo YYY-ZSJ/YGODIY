@@ -5,8 +5,9 @@
 
 import copy
 
-from common import _call_original, _safe_call
-
+from common import _safe_call
+from manga import _manga_refresh
+from rd_frame import _schedule_rd_frame_sync
 
 _MODE_STYLES_KEY = "_mode_styles"
 _MODE_STYLE_KEYS = (
@@ -131,35 +132,6 @@ def _data_for_mode(data, mode_key):
 
 
 # ---------------------------------------------------------------------------
-# OCG→RD 的防伪/版权/罕贵同步：RD 面板有自己的设置后就以它为准
-# ---------------------------------------------------------------------------
-# p09 的 _sync_rd_overlay_controls 只要发现 OCG 的下标变了，就把 OCG 的值灌进
-# RD 面板。现在切换模式会套用不同的设置，OCG 的值本来就会变，于是 RD 面板刚恢复
-# 的设置又被覆盖。卡片已有 RD 面板设置时，传给原函数的「OCG 编辑器」换成代理：
-# 三个样式下拉取 RD 面板自己的控件（同步成自己，相当于不动），其余（防伪/版权
-# 显示开关等）照旧取 OCG 编辑器——RD 模式下它存的就是 RD 那份设置。
-_RD_SELF_SYNCED_SELECTORS = ("holo_selector", "copyright_selector", "rare_selector")
-
-
-class _RdOverlayProxy:
-    def __init__(self, rd_editor, otcg_editor):
-        self._rd_editor = rd_editor
-        self._otcg_editor = otcg_editor
-
-    def __getattr__(self, name):
-        if name in _RD_SELF_SYNCED_SELECTORS:
-            return getattr(self._rd_editor, name)
-        return getattr(self._otcg_editor, name)
-
-
-def _sync_rd_overlay_controls(rd_editor, otcg_editor):
-    app = getattr(rd_editor, "parent_app", None)
-    if getattr(app, "_rd_panel_independent", False):
-        return _sync_rd_overlay_controls_with_customization(rd_editor, _RdOverlayProxy(rd_editor, otcg_editor))
-    return _sync_rd_overlay_controls_with_customization(rd_editor, otcg_editor)
-
-
-# ---------------------------------------------------------------------------
 # RD 的语言下拉（RD 面板原本没有语言设置，绘制时直接用 OCG 编辑器的语言）
 # ---------------------------------------------------------------------------
 def _rd_language_bar_sync(app):
@@ -180,10 +152,10 @@ def _rd_language_changed(app, index):
         return
     editor.lan_selector.setCurrentIndex(index)
     # RD 卡框随 OCG 编辑器的语言重画
-    _safe_call(globals().get("_schedule_rd_frame_sync"), app)
+    _safe_call(_schedule_rd_frame_sync, app)
 
 
-def _translate_previous_install_rd_language_bar(app):
+def _create_rd_language_bar(app):
     if getattr(app, "_rd_language_bar", None) is not None:
         return
     from PyQt5.QtWidgets import QComboBox, QHBoxLayout, QLabel, QWidget
@@ -211,14 +183,14 @@ def _translate_previous_install_rd_language_bar(app):
 # ---------------------------------------------------------------------------
 # 模式切换
 # ---------------------------------------------------------------------------
-def _mode_style_switch(app, index, previous_switch):
+def _mode_style_switch(app, index):
     old_key = _active_style_key(app) if getattr(app, "_style_mode_key", None) else None
     new_key = _mode_style_key_of(app, index)
     manager = getattr(app, "card_tab_manager", None)
     if manager is not None and old_key and new_key and old_key != new_key:
         # 按旧模式保存一次，把它的显示设置写进 _mode_styles
         _safe_call(getattr(manager, "_save_current_snapshot", None), full=False)
-    result = _call_original(previous_switch, app, (index,), {})
+    result = app._switch_mode_manga(index)
     bar = getattr(app, "_rd_language_bar", None)
     if bar is not None:
         bar.setVisible(getattr(app, "current_mode", None) == 1)
@@ -230,14 +202,7 @@ def _mode_style_switch(app, index, previous_switch):
         if tab is not None and isinstance(tab.get("data"), dict):
             # 用新模式的那份设置重新套用当前卡
             manager._apply_editor_data(tab["data"])
-            refresh = globals().get("_manga_refresh")
-            if new_key == "manga" and refresh is not None:
-                refresh(app, force=True)
+            if new_key == "manga":
+                _manga_refresh(app, force=True)
     _rd_language_bar_sync(app)
     return result
-
-
-# 子系统之间互相引用：放在模块末尾导入（此时本模块的定义都已就绪），循环导入也能成立。
-from rd_frame import _schedule_rd_frame_sync
-from customization import _sync_rd_overlay_controls_with_customization
-from manga import _manga_refresh

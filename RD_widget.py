@@ -1,26 +1,32 @@
-import os
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QPushButton, QToolButton, QGraphicsPixmapItem, QFileDialog, QColorDialog, QComboBox, QLabel, QSizePolicy, QSpacerItem, QGraphicsDropShadowEffect, QToolTip
-
-
-from PyQt5.QtGui import QPixmap, QFont, QColor, QPainter, QTextOption, QTextCursor, QTextBlockFormat, QFontMetricsF, QRegularExpressionValidator, QFontMetrics, QTransform
-
-from PyQt5.QtCore import Qt, QRect, QRectF, QRegularExpression, QSize, QThreadPool, QPoint
-from customComponents import Worker, AttributeButton, StarButton, CloseButton, ColorButton, QLineEdit, QTextEdit, CardStatValidator, CropDialog, ToggleButton, RoundedButton, ColorAdvancedDialog, RoundedPixmapItem, OutputSettingDialog
-
-
-from infoFetcher import RDFetcher
-from mixTextItem import MixTextItem
-from PyQt5.QtSvg import QGraphicsSvgItem, QSvgRenderer
-from PIL import Image
-from config import RDConfig
-from utils import pillow_img_to_pixmap, qpixmap_to_pillow, clean_filename, remove_leading_zeros, decrypt_image_pillow, decrypt_image_qpixmap, decrypt_font, decrypt_svg, rpath, runtime_resource_exists
-
-
+import io
 import json
+import os
+import traceback
+from typing import TYPE_CHECKING
+
 import numpy as np
 import requests
-import io
-import traceback
+from PIL import Image
+from PyQt5.QtCore import QPoint, QRectF, QSize, Qt
+from PyQt5.QtGui import (
+    QFontMetrics,
+    QFontMetricsF,
+    QPainter,
+    QPixmap,
+    QTextBlockFormat,
+    QTextCursor,
+    QTransform,
+)
+from PyQt5.QtWidgets import (
+    QFileDialog,
+    QGraphicsDropShadowEffect,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QToolButton,
+    QToolTip,
+    QWidget,
+)
 
 import customization
 import overframe
@@ -29,15 +35,29 @@ import rd_frame
 import rd_panel
 import rd_style
 from common import _RD_RANK_RESOURCE_PREFIX, _tab_log
+from config import RDConfig
+from customComponents import Worker
+from editors import name_style, rd_controls, rd_scene
+from editors.crop import CropDialog
+from editors.output_dialogs import OutputSettingDialog
+from utils import (
+    clean_filename,
+    decrypt_image_pillow,
+    decrypt_image_qpixmap,
+    decrypt_svg,
+    pillow_img_to_pixmap,
+    qpixmap_to_pillow,
+    remove_leading_zeros,
+    rpath,
+    runtime_resource_exists,
+)
 
-from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from main import YuGiOhApp
 
 
 ATTRIBUTE_DICT = {
     0: '光', 1: '暗', 2: '风', 3: '水', 4: '炎', 5: '地', 6: '神'}
-
 
 
 class RDWidget(QWidget):
@@ -48,437 +68,13 @@ class RDWidget(QWidget):
         self.config = RDConfig(**config_dict)
         self.parent_app = parent
 
-        self.rd_layout = QVBoxLayout()
-
-
-        self.name_type_hbox = QHBoxLayout()
-        card_name_hbox = QHBoxLayout()
-        self.card_name_label = QLabel('卡名', self)
-        self.card_name_edit = QLineEdit()
-        self.card_name_edit.setPlaceholderText('输入卡名')
-        self.card_name_edit.setMaxLength(50)
-        self.card_name_edit.textChanged.connect(self.update_card_name)
-        card_name_hbox.addWidget(self.card_name_label)
-        card_name_hbox.addWidget(self.card_name_edit)
-        card_type_hbox = QHBoxLayout()
-        self.card_type_label = QLabel('类型', self)
-        self.card_type_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.type_selector = QComboBox(self)
-        self.type_selector.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.type_selector.addItems(['怪兽卡', '魔法卡', '陷阱卡'])
-        self.type_selector.currentIndexChanged.connect(self.switch_card_type)
-        card_type_hbox.addWidget(self.card_type_label)
-        card_type_hbox.addWidget(self.type_selector)
-        self.name_type_hbox.addLayout(card_name_hbox)
-        self.name_type_hbox.addStretch(1)
-        self.name_type_hbox.addLayout(card_type_hbox)
-        self.name_type_hbox.setStretch(0, 4)
-        self.name_type_hbox.setStretch(2, 4)
-
-
-        self.color_vbox = QVBoxLayout()
-
-        self.color_label_hbox = QHBoxLayout()
-        self.color_label = QLabel('卡名颜色：')
-        self.color_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.color_advanced_label = QLabel('高级选项 ')
-        self.color_advanced_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        spacer = QSpacerItem(40, 20, QSizePolicy.Ignored, QSizePolicy.Minimum)
-        self.color_advanced_btn = ToggleButton(check=False, on_color=QColor(0, 0, 0), height=20, width=42)
-        self.color_advanced_btn.toggled.connect(self.change_color_mode)
-
-        self.color_label_hbox.addWidget(self.color_label)
-        self.color_label_hbox.addItem(spacer)
-        self.color_label_hbox.addWidget(self.color_advanced_label)
-        self.color_label_hbox.addWidget(self.color_advanced_btn)
-
-        self.color_option = 0
-        self.mix_option = 0
-        self.color_btn_hbox = QHBoxLayout()
-        self.color_black_btn = ColorButton(circle_color=QColor(0, 0, 0), text='黑色', parent=self)
-        self.color_black_btn.toggled.connect(self.color_btn_clicked)
-        self.color_white_btn = ColorButton(circle_color=QColor(255, 255, 255), text='白色', parent=self)
-        self.color_white_btn.toggled.connect(self.color_btn_clicked)
-        self.color_gold_btn = ColorButton(circle_color=QColor(251, 215, 5), text='金色', parent=self)
-        self.color_gold_btn.toggled.connect(self.color_btn_clicked)
-        self.color_red_btn = ColorButton(circle_color=QColor(255, 0, 0), text='红色', parent=self)
-        self.color_red_btn.toggled.connect(self.color_btn_clicked)
-        self.color_custom_btn = ColorButton(circle_color=QColor(255, 255, 255), text='其他', parent=self)
-        self.color_custom_btn.toggled.connect(self.color_btn_clicked)
-        self.color_btn_hbox.addWidget(self.color_black_btn)
-        self.color_btn_hbox.addStretch(1)
-        self.color_btn_hbox.addWidget(self.color_white_btn)
-        self.color_btn_hbox.addStretch(1)
-        self.color_btn_hbox.addWidget(self.color_gold_btn)
-        self.color_btn_hbox.addStretch(1)
-        self.color_btn_hbox.addWidget(self.color_red_btn)
-        self.color_btn_hbox.addStretch(1)
-        self.color_btn_hbox.addWidget(self.color_custom_btn)
-        self.color_vbox.addLayout(self.color_label_hbox)
-        self.color_vbox.addLayout(self.color_btn_hbox)
-        self.color_btn_list = [self.color_black_btn, self.color_white_btn, self.color_gold_btn, self.color_red_btn, self.color_custom_btn]
-
-        self.color_advanced_hbox = QHBoxLayout()
-        self.color_silver_btn = ColorButton(text='银字', parent=self, half=True, top_color=QColor(255, 255, 255), bottom_color=QColor(161, 161, 161))
-        self.color_silver_btn.toggled.connect(self.advanced_btn_clicked)
-        self.color_golden_btn = ColorButton(text='金字', parent=self, half=True, top_color=QColor(255, 220, 0), bottom_color=QColor(181, 129, 0))
-        self.color_golden_btn.toggled.connect(self.advanced_btn_clicked)
-        self.color_blue_btn = ColorButton(text='青字', parent=self, half=True, top_color=QColor(76, 255, 190), bottom_color=QColor(0, 153, 163))
-        self.color_blue_btn.toggled.connect(self.advanced_btn_clicked)
-        self.color_scarlet_btn = ColorButton(text='红字', parent=self, half=True, top_color=QColor(255, 0, 0), bottom_color=QColor(0, 0, 0))
-        self.color_scarlet_btn.toggled.connect(self.advanced_btn_clicked)
-        self.color_defined_btn = ColorButton(text='自定义', parent=self, half=True, top_color=QColor(255, 255, 255), bottom_color=QColor(0, 0, 0))
-        self.color_defined_btn.toggled.connect(self.advanced_btn_clicked)
-        self.color_advanced_hbox.addWidget(self.color_silver_btn)
-        self.color_advanced_hbox.addStretch(1)
-        self.color_advanced_hbox.addWidget(self.color_golden_btn)
-        self.color_advanced_hbox.addStretch(1)
-        self.color_advanced_hbox.addWidget(self.color_blue_btn)
-        self.color_advanced_hbox.addStretch(1)
-        self.color_advanced_hbox.addWidget(self.color_scarlet_btn)
-        self.color_advanced_hbox.addStretch(1)
-        self.color_advanced_hbox.addWidget(self.color_defined_btn)
-        self.color_advanced_list = [self.color_silver_btn, self.color_golden_btn, self.color_blue_btn, self.color_scarlet_btn, self.color_defined_btn]
-        for btn in self.color_advanced_list:
-            btn.setVisible(False)
-
-
-        self.upload_btn_hbox = QHBoxLayout()
-        self.load_image_button_nocrop = QPushButton('上传卡图(不裁剪)', self)
-        self.load_image_button_nocrop.clicked.connect(self.load_image_nocrop)
-        self.load_image_button_crop = QPushButton('上传卡图(裁剪)', self)
-        self.load_image_button_crop.clicked.connect(self.load_image_crop)
-        self.upload_btn_hbox.addWidget(self.load_image_button_nocrop)
-        self.upload_btn_hbox.addWidget(self.load_image_button_crop)
-
-
-        self.race = ''
-        self.call_way = ''
-        self.extra_info = ''
-        self.detail_info_hbox = QHBoxLayout()
-        self.detail_info_label = QLabel('详细', self)
-        self.detail_info_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.race_selector = QComboBox(self)
-        self.race_selector.addItems(self.config.race_list)
-        self.race_selector.currentIndexChanged.connect(self.switch_info)
-        self.race_selector.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.call_way_selector = QComboBox(self)
-        self.call_way_selector.addItems(self.config.call_way_list)
-        self.call_way_selector.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.call_way_selector.setCurrentText('效果')
-        self.call_way_selector.currentIndexChanged.connect(self.switch_info)
-        self.extra_info_selector = QComboBox(self)
-        self.extra_info_selector.addItems(['通常', '效果'])
-        self.extra_info_selector.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.extra_info_selector.setCurrentIndex(1)
-        self.extra_info_selector.currentIndexChanged.connect(self.switch_info)
-        self.detail_info_hbox.addWidget(self.detail_info_label)
-        self.detail_info_hbox.addWidget(self.race_selector)
-        self.detail_info_hbox.addWidget(self.call_way_selector)
-        self.detail_info_hbox.addWidget(self.extra_info_selector)
-
-        self.MT_type_hbox = QHBoxLayout()
-        self.MT_type_label = QLabel('类型', self)
-        self.MT_type_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.MT_type_selector = QComboBox(self)
-        self.MT_type_selector.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.MT_type_selector.addItems(['通常', '永续', '装备', '仪式', '场地', '反击', '速攻'])
-        self.MT_type_selector.currentIndexChanged.connect(self.update_MT_type)
-        self.MT_type_hbox.addWidget(self.MT_type_label)
-        self.MT_type_hbox.addWidget(self.MT_type_selector)
-        self.MT_type_label.setVisible(False)
-        self.MT_type_selector.setVisible(False)
-
-
-        self.attribute_on_colors = {'光': '#ffd700', '暗': '#785ba2', '风': '#72bb53', '水': '#11abe5',
-            '炎': '#ff0000', '地': '#000000', '神': '#7c6439'}
-        self.attribute_off_colors = {'光': '#f9edac', '暗': '#d0c7dd', '风': '#cee4c5', '水': '#b1e0f1',
-            '炎': '#f9acac', '地': '#acacac', '神': '#d1cabd'}
-
-        self.attribute_hbox = QHBoxLayout()
-        self.attribute_label = QLabel('属性：', self)
-        self.attribute_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.attribute_hbox.addWidget(self.attribute_label)
-
-        self.light_btn = AttributeButton('光', 40, 25, color=self.attribute_off_colors['光'])
-        self.dark_btn = AttributeButton('暗', 40, 25, color=self.attribute_on_colors['暗'])
-        self.wind_btn = AttributeButton('风', 40, 25, color=self.attribute_off_colors['风'])
-        self.water_btn = AttributeButton('水', 40, 25, color=self.attribute_off_colors['水'])
-        self.fire_btn = AttributeButton('炎', 40, 25, color=self.attribute_off_colors['炎'])
-        self.ground_btn = AttributeButton('地', 40, 25, color=self.attribute_off_colors['地'])
-        self.god_btn = AttributeButton('神', 40, 25, color=self.attribute_off_colors['神'])
-        self.attribute_hbox.addWidget(self.light_btn)
-        self.attribute_hbox.addStretch(1)
-        self.attribute_hbox.addWidget(self.dark_btn)
-        self.attribute_hbox.addStretch(1)
-        self.attribute_hbox.addWidget(self.wind_btn)
-        self.attribute_hbox.addStretch(1)
-        self.attribute_hbox.addWidget(self.water_btn)
-        self.attribute_hbox.addStretch(1)
-        self.attribute_hbox.addWidget(self.fire_btn)
-        self.attribute_hbox.addStretch(1)
-        self.attribute_hbox.addWidget(self.ground_btn)
-        self.attribute_hbox.addStretch(1)
-        self.attribute_hbox.addWidget(self.god_btn)
-
-        self.attribute_btn_dict = {'光': self.light_btn, '暗': self.dark_btn, '风': self.wind_btn, '水': self.water_btn,
-            '炎': self.fire_btn, '地': self.ground_btn, '神': self.god_btn}
-
-        self.light_btn.clicked.connect(self.attribute_clicked)
-        self.dark_btn.clicked.connect(self.attribute_clicked)
-        self.wind_btn.clicked.connect(self.attribute_clicked)
-        self.water_btn.clicked.connect(self.attribute_clicked)
-        self.fire_btn.clicked.connect(self.attribute_clicked)
-        self.ground_btn.clicked.connect(self.attribute_clicked)
-        self.god_btn.clicked.connect(self.attribute_clicked)
-
-
-        self.star_level_color = '#f7d60a'
-        self.level_bg_color = '#f14724'
-        self.star_rank_color = '#ffdd33'
-        self.rank_bg_color = '#2e3234'
-        self.star_undo_color = '#ffffff'
-        self.bg_undo_color = '#595959'
-        self.level_panel = QWidget(self)
-        self.level_box = QHBoxLayout(self.level_panel)
-        self.level_box.setContentsMargins(0, 0, 0, 0)
-
-        font = self.font()
-        metric = QFontMetrics(font)
-        level_label_width = metric.width('等级 10 ')
-        self.level_label = QLabel('等级 2 ', self)
-        self.level_label.setFixedWidth(level_label_width)
-        self.level_box.addWidget(self.level_label)
-        self.level_zero_btn = CloseButton(width=20, height=20)
-        self.level_zero_btn.clicked.connect(self.star_zero_clicked)
-        self.level_star_btn_list = [StarButton(radius=10) for _ in range(13)]
-        self.level_box.addWidget(self.level_zero_btn)
-        for btn in self.level_star_btn_list:
-            btn.clicked.connect(self.star_clicked)
-            self.level_box.addStretch(0)
-            self.level_box.addWidget(btn)
-
-
-
-
-
-
-        self.ATK_DEF_hbox = QHBoxLayout()
-
-        self.ATK_hbox = QHBoxLayout()
-        self.ATK_label = QLabel('攻击', self)
-        self.ATK_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.ATK_edit = QLineEdit()
-        self.ATK_edit.setPlaceholderText('ATK')
-        self.ATK_edit.setMaxLength(4)
-        self.ATK_edit.textChanged.connect(self.update_ATK)
-        self.ATK_hbox.addWidget(self.ATK_label)
-        self.ATK_hbox.addWidget(self.ATK_edit)
-
-        self.DEF_hbox = QHBoxLayout()
-        self.DEF_label = QLabel('防御', self)
-        self.DEF_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.DEF_edit = QLineEdit()
-        self.DEF_edit.setPlaceholderText('DEF')
-        self.DEF_edit.setMaxLength(4)
-        self.DEF_edit.textChanged.connect(self.update_DEF)
-        self.DEF_hbox.addWidget(self.DEF_label)
-        self.DEF_hbox.addWidget(self.DEF_edit)
-
-        validator = CardStatValidator(self.ATK_edit)
-        self.ATK_edit.setValidator(validator)
-        self.DEF_edit.setValidator(validator)
-
-        self.Max_ATK_hbox = QHBoxLayout()
-        self.Max_ATK_label = QLabel('极限攻击')
-        self.Max_ATK_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.Max_ATK_toggle = ToggleButton(check=False, on_color=QColor(0, 0, 0), height=20, width=42)
-        self.Max_ATK_toggle.toggled.connect(self.on_toggle_Max_ATK)
-        self.Max_ATK_edit = QLineEdit()
-        self.Max_ATK_edit.setPlaceholderText('Max ATK')
-        self.Max_ATK_edit.setMaxLength(4)
-        self.Max_ATK_edit.setText('3000')
-        self.Max_ATK_edit.setDisabled(True)
-        self.Max_ATK_edit.setValidator(validator)
-        self.Max_ATK_edit.textChanged.connect(self.update_Max)
-        self.Max_ATK_hbox.addWidget(self.Max_ATK_label)
-        self.Max_ATK_hbox.addWidget(self.Max_ATK_toggle)
-        self.Max_ATK_hbox.addWidget(self.Max_ATK_edit)
-
-        self.ATK_DEF_hbox.addLayout(self.ATK_hbox)
-        self.ATK_DEF_hbox.addStretch(5)
-        self.ATK_DEF_hbox.addLayout(self.DEF_hbox)
-        self.ATK_DEF_hbox.addStretch(5)
-        self.ATK_DEF_hbox.addLayout(self.Max_ATK_hbox)
-        self.ATK_DEF_hbox.setStretch(0, 25)
-        self.ATK_DEF_hbox.setStretch(2, 25)
-        self.ATK_DEF_hbox.setStretch(4, 40)
-
-
-        self.text_input = QTextEdit()
-        self.text_input.setPlaceholderText('效果')
-        self.text_input.textChanged.connect(self.update_text)
-
-
-        self.card_info_hbox = QHBoxLayout()
-        card_pass_hbox = QHBoxLayout()
-        self.card_pass_label = QLabel('卡密')
-        self.card_pass_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.card_pass_edit = QLineEdit()
-        self.card_pass_edit.setMaxLength(9)
-        regular_exp = QRegularExpression('[0-9]*')
-        validator = QRegularExpressionValidator(regular_exp, self.card_pass_edit)
-        self.card_pass_edit.setValidator(validator)
-
-        self.card_pass_btn = RoundedButton(text='检索', width=60, height=25)
-        self.card_pass_btn.clicked.connect(self.on_pass_btn_clicked)
-        card_pass_hbox.addWidget(self.card_pass_label)
-        card_pass_hbox.addWidget(self.card_pass_edit)
-        card_pass_hbox.addWidget(self.card_pass_btn)
-        card_pack_hbox = QHBoxLayout()
-        self.card_pack_label = QLabel('卡包')
-        self.card_pack_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.card_pack_edit = QLineEdit()
-        self.card_pack_edit.setMaxLength(13)
-        self.card_pack_edit.setText('RD/KP19-JP024')
-        regular_exp = QRegularExpression('[A-Za-z0-9/-]*')
-        validator = QRegularExpressionValidator(regular_exp, self.card_pack_edit)
-        self.card_pack_edit.setValidator(validator)
-        self.card_pack_edit.textChanged.connect(self.update_card_pack)
-        self.random_btn = RoundedButton(text='随机一卡', width=80, height=25)
-        self.random_btn.clicked.connect(self.random_card)
-        card_pack_hbox.addWidget(self.card_pack_label)
-        card_pack_hbox.addWidget(self.card_pack_edit)
-        card_pack_hbox.addWidget(self.random_btn)
-        self.card_info_hbox.addLayout(card_pass_hbox)
-        self.card_info_hbox.addStretch(1)
-        self.card_info_hbox.addLayout(card_pack_hbox)
-        self.card_info_hbox.setStretch(0, 4)
-        self.card_info_hbox.setStretch(2, 4)
-
-
-        self.holo_copyright_hbox = QHBoxLayout()
-
-        self.holo_hbox = QHBoxLayout()
-        self.holo_label = QLabel('防伪标志', self)
-        self.holo_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.holo_selector = QComboBox()
-        self.holo_selector.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.holo_selector.addItems(['样式一', '样式二', '样式三'])
-        self.holo_selector.setCurrentText('样式一')
-        self.holo_selector.currentIndexChanged.connect(self.holo_change)
-        self.holo_hbox.addWidget(self.holo_label)
-        self.holo_hbox.addWidget(self.holo_selector)
-
-        self.copyright_hbox = QHBoxLayout()
-        self.copyright_label = QLabel('版权文字', self)
-        self.copyright_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.copyright_selector = QComboBox()
-        self.copyright_selector.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.copyright_selector.addItems(['样式一', '样式二', '样式三'])
-        self.copyright_selector.setCurrentText('样式一')
-        self.copyright_selector.currentIndexChanged.connect(self.copyright_change)
-        self.copyright_hbox.addWidget(self.copyright_label)
-        self.copyright_hbox.addWidget(self.copyright_selector)
-
-        self.holo_copyright_hbox.addLayout(self.holo_hbox)
-        self.holo_copyright_hbox.addStretch(1)
-        self.holo_copyright_hbox.addLayout(self.copyright_hbox)
-        self.holo_copyright_hbox.setStretch(0, 4)
-        self.holo_copyright_hbox.setStretch(2, 4)
-
-        self.rare_water_hbox = QHBoxLayout()
-
-        rare_list = ['N', 'SR', 'RR', 'PSER']
-        self.rare_hbox = QHBoxLayout()
-        self.rare_label = QLabel('罕贵', self)
-        self.rare_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.rare_selector = QComboBox()
-        self.rare_selector.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.rare_selector.addItems(rare_list)
-        self.rare_selector.currentIndexChanged.connect(self.rare_change)
-        self.rare_hbox.addWidget(self.rare_label)
-        self.rare_hbox.addWidget(self.rare_selector)
-
-        water_list = ['无', 'sample']
-        self.water_hbox = QHBoxLayout()
-        self.water_label = QLabel('水印', self)
-        self.water_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        self.water_selector = QComboBox()
-        self.water_selector.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.water_selector.addItems(water_list)
-        self.water_selector.currentIndexChanged.connect(self.watermark_change)
-        self.water_hbox.addWidget(self.water_label)
-        self.water_hbox.addWidget(self.water_selector)
-
-        self.rare_water_hbox.addLayout(self.rare_hbox)
-        self.rare_water_hbox.addStretch(1)
-        self.rare_water_hbox.addLayout(self.water_hbox)
-        self.rare_water_hbox.setStretch(0, 4)
-        self.rare_water_hbox.setStretch(2, 4)
-
-
-        self.toggle_hbox = QHBoxLayout()
-        self.label1 = QLabel('卡包')
-        self.toggle_pack = ToggleButton(height=20, width=45)
-        self.toggle_pack.toggled.connect(self.on_toggle_pack)
-        self.label2 = QLabel('防伪标志')
-        self.toggle_holo = ToggleButton(height=20, width=45)
-        self.toggle_holo.toggled.connect(self.on_toggle_holo)
-        self.label3 = QLabel('版权文字')
-        self.toggle_copy = ToggleButton(height=20, width=45)
-        self.toggle_copy.toggled.connect(self.on_toggle_copy)
-        self.label4 = QLabel('传说')
-        self.toggle_legend = ToggleButton(height=20, width=45, check=False)
-        self.toggle_legend.toggled.connect(self.on_toggle_legend)
-        self.label5 = QLabel('圆角')
-        self.toggle_corner = ToggleButton(check=False, height=20, width=45)
-        self.toggle_corner.toggled.connect(self.on_toggle_corner)
-        self.toggle_hbox.addWidget(self.label1)
-        self.toggle_hbox.addWidget(self.toggle_pack)
-        self.toggle_hbox.addStretch(0)
-        self.toggle_hbox.addWidget(self.label2)
-        self.toggle_hbox.addWidget(self.toggle_holo)
-        self.toggle_hbox.addStretch(0)
-        self.toggle_hbox.addWidget(self.label3)
-        self.toggle_hbox.addWidget(self.toggle_copy)
-        self.toggle_hbox.addStretch(0)
-        self.toggle_hbox.addWidget(self.label4)
-        self.toggle_hbox.addWidget(self.toggle_legend)
-        self.toggle_hbox.addStretch(0)
-        self.toggle_hbox.addWidget(self.label5)
-        self.toggle_hbox.addWidget(self.toggle_corner)
-
-
-        self.save_hbox = QHBoxLayout()
-        self.save_image_button = QPushButton('导出图片', self)
-        self.save_image_button.clicked.connect(self.on_save_image)
-        self.setting_btn = QPushButton('导出设置', self)
-        self.setting_btn.clicked.connect(self.on_output_setting)
-        self.setting_btn.setFixedWidth(120)
-        self.save_hbox.addWidget(self.save_image_button)
-        self.save_hbox.addWidget(self.setting_btn)
-
-
-        self.rd_btn = QPushButton('导出图片')
-        self.rd_layout.addLayout(self.name_type_hbox)
-        self.rd_layout.addLayout(self.color_vbox)
-        self.rd_layout.addLayout(self.upload_btn_hbox)
-        self.rd_layout.addLayout(self.detail_info_hbox)
-        self.rd_layout.addLayout(self.MT_type_hbox)
-        self.rd_layout.addLayout(self.attribute_hbox)
-        self.rd_layout.addWidget(self.level_panel)
-        self.link_panel = self._create_link_panel()
-        self.rd_layout.addWidget(self.link_panel)
-        self.rd_layout.addLayout(self.ATK_DEF_hbox)
-        self.rd_layout.addWidget(self.text_input)
-        self.rd_layout.addLayout(self.card_info_hbox)
-        self.rd_layout.addLayout(self.holo_copyright_hbox)
-        self.rd_layout.addLayout(self.rare_water_hbox)
-        self.rd_layout.addLayout(self.toggle_hbox)
-        self.rd_layout.addLayout(self.save_hbox)
-        self.rd_layout.setContentsMargins(0, 5, 0, 0)
-        self.setLayout(self.rd_layout)
+        rd_controls.name_and_color(self)
+        rd_controls.artwork_and_details(self)
+        rd_controls.attributes_and_level(self)
+        rd_controls.combat_stats(self)
+        rd_controls.effect_and_numbers(self)
+        rd_controls.printing(self)
+        rd_controls.visibility_and_layout(self)
         rarity._add_extra_rarity_grades(self, ('ORR',))
         rd_panel._add_rd_text_color_button(self)
         overframe._add_rd_overframe_button(self)
@@ -519,9 +115,9 @@ class RDWidget(QWidget):
             for button, checked in zip(self.link_buttons, arrow_states):
                 button.setChecked(checked)
 
-    def init_vis(self):
+    def init_vis(self, *, load_demo=True):
         if self.check_resource():
-            self._init_vis_items()
+            self._init_vis_items(load_demo)
         else:
             self.parent_app.show_warning_message(mess='RD')
         # 超框卡图图层与前层
@@ -530,259 +126,20 @@ class RDWidget(QWidget):
         overframe._rd_apply_overframe_image(self, "top")
         overframe._rd_apply_overframe_image(self, "bot")
         # 右栏按 OCG/TCG 的版式重排、补齐控件
-        rd_panel._schedule_rd_layout(self)
         rd_panel._complete_rd_panel(self)
 
-    def _init_vis_items(self):
-        self.card_type = '怪兽卡'
-
-        self.mix_mode_flag = False
-        self.shadow_vis_ratio = 1.0
-        self.outline_enabled = True
-        self.outline_color = QColor(0, 0, 0)
-        self.outline_thickess = 2
-        self.shadow_flag = True
-        self.shadow_color = QColor(0, 0, 0)
-        self.shadow_blur_size = 5
-        self.shadow_x_offset = 2
-        self.shadow_y_offset = 2
-        self.gradient_flag = True
-        self.gradient_process = [[True, 0, QColor(222, 0, 0)], [False, 0.2, QColor(0, 0, 0)], [False, 0.6, QColor(0, 200, 0)],
-            [False, 0.7, QColor(251, 121, 32)], [False, 0.8, QColor(0, 145, 101)], [True, 1, QColor(0, 222, 0)]]
-        self.single_color = QColor(0, 0, 0)
-
-        self.outline_enabled_c = True
-        self.outline_color_c = QColor(0, 0, 0)
-        self.outline_thickess_c = 3
-        self.shadow_flag_c = True
-        self.shadow_color_c = QColor(0, 0, 0)
-        self.shadow_blur_size_c = 5
-        self.shadow_x_offset_c = 2
-        self.shadow_y_offset_c = 2
-        self.gradient_flag_c = True
-        self.gradient_process_c = [[True, 0, QColor(222, 0, 0)], [False, 0.2, QColor(0, 0, 0)], [False, 0.6, QColor(0, 200, 0)],
-            [False, 0.7, QColor(251, 121, 32)], [False, 0.8, QColor(0, 145, 101)], [True, 1, QColor(0, 0, 0)]]
-        self.single_color_c = QColor(240, 0, 0)
-
-        self.threadpool = QThreadPool()
-        self.info_fetcher = RDFetcher()
-        self.card_pass_list = None
-
-        self.base_item = RoundedPixmapItem(None, radius=28)
-        self.parent_app.rd_scene.addItem(self.base_item)
-
-        self.card_rect = QRectF(QRect(0, 0, self.config.card_w, self.config.card_h))
-        self.card_img_size = QSize(self.config.card_img_w, self.config.card_img_h)
-        self.card_img = None
-        self.display_img = None
-        self.card_img_item = QGraphicsPixmapItem(None)
-        self.card_img_item.setPos(self.config.card_img_x, self.config.card_img_y)
-        self.parent_app.rd_scene.addItem(self.card_img_item)
-
-        self.mask_item = QGraphicsPixmapItem(None)
-        self.parent_app.rd_scene.addItem(self.mask_item)
-        self.mask_item.setPos(self.config.mask_pos_x, self.config.mask_pos_y)
-
-        self.current_attribute = ''
-        self.attribute_item = QGraphicsPixmapItem(None)
-        self.parent_app.rd_scene.addItem(self.attribute_item)
-
-        self.legend_item = QGraphicsPixmapItem(decrypt_image_qpixmap(self.config.legend_img))
-        self.parent_app.rd_scene.addItem(self.legend_item)
-        self.legend_item.setVisible(False)
-
-        self.ATK_DEF_item = QGraphicsPixmapItem(decrypt_image_qpixmap(self.config.ATK_DEF_img))
-        self.parent_app.rd_scene.addItem(self.ATK_DEF_item)
-
-        self.Max_ATK_flag = False
-        self.Max_ATK_item = QGraphicsPixmapItem(decrypt_image_qpixmap(self.config.MAX_ATK_img))
-        self.parent_app.rd_scene.addItem(self.Max_ATK_item)
-        self.Max_ATK_item.setVisible(False)
-
-        self.current_level = 4
-        self.level_item = QGraphicsPixmapItem(None)
-        self.parent_app.rd_scene.addItem(self.level_item)
-
-        self.icon_item = QGraphicsPixmapItem(None)
-        self.parent_app.rd_scene.addItem(self.icon_item)
-        self.icon_item.setPos(self.config.icon_x, self.config.icon_y)
-        self.icon_item.setVisible(False)
-
-        self.title_color = QColor(Qt.black)
-        self.card_name_item = MixTextItem('', duplicate=True)
-        self.card_name_item.setDefaultTextColor(Qt.black)
-        font = decrypt_font(self.config.name_font)
-        font.setPixelSize(self.config.card_name_size)
-        self.card_name_item.setFont(font)
-        self.card_name_item.setPos(self.config.card_name_posx, self.config.card_name_posy)
-        self.card_name_item.document().setDocumentMargin(self.config.card_name_margin)
-        self.parent_app.rd_scene.addItem(self.card_name_item)
-
-        self.card_name_list = [MixTextItem('', duplicate=True) for _ in range(self.config.NAME_LIST_LEN)]
-        for i in range(self.config.NAME_LIST_LEN):
-            self.card_name_list[i].setVisible(False)
-            self.card_name_list[i].setDefaultTextColor(Qt.black)
-            self.card_name_list[i].document().setDocumentMargin(self.config.card_name_margin)
-            self.parent_app.rd_scene.addItem(self.card_name_list[i])
-
-        self.mix_name_item = MixTextItem(duplicate=True)
-        self.mix_name_item.setDefaultTextColor(Qt.transparent)
-        font = decrypt_font(self.config.name_font)
-        font.setPixelSize(self.config.card_name_size)
-        self.mix_name_item.setFont(font)
-        self.mix_name_item.setPos(self.config.card_name_posx, self.config.card_name_posy)
-        self.mix_name_item.document().setDocumentMargin(self.config.card_name_margin)
-        self.parent_app.rd_scene.addItem(self.mix_name_item)
-        self.mix_name_item.setVisible(False)
-
-        self.mix_name_list = [MixTextItem(duplicate=True) for _ in range(self.config.NAME_LIST_LEN)]
-        for i in range(self.config.NAME_LIST_LEN):
-            self.mix_name_list[i].setVisible(False)
-            self.mix_name_list[i].setDefaultTextColor(Qt.transparent)
-            self.mix_name_list[i].document().setDocumentMargin(self.config.card_name_margin)
-            self.parent_app.rd_scene.addItem(self.mix_name_list[i])
-
-        self.shadow_effect = QGraphicsDropShadowEffect()
-        self.shadow_effect.setColor(self.shadow_color)
-        self.shadow_effect.setBlurRadius(self.shadow_blur_size)
-        self.shadow_effect.setXOffset(self.shadow_x_offset)
-        self.shadow_effect.setYOffset(self.shadow_y_offset)
-        self.shadow_list = [QGraphicsDropShadowEffect() for _ in range(self.config.NAME_LIST_LEN)]
-        for i in range(self.config.NAME_LIST_LEN):
-            self.shadow_list[i].setColor(self.shadow_color)
-            self.shadow_list[i].setBlurRadius(self.shadow_blur_size)
-            self.shadow_list[i].setXOffset(self.shadow_x_offset)
-            self.shadow_list[i].setYOffset(self.shadow_y_offset)
-
-        detail_font = decrypt_font(self.config.detail_font)
-        detail_font.setPixelSize(self.config.detail_text_size)
-        self.detail_text_item = MixTextItem('')
-        self.detail_text_item.setDefaultTextColor(Qt.black)
-        self.detail_text_item.setFont(detail_font)
-        self.detail_text_item.document().setDocumentMargin(0)
-        self.detail_text_item.setPos(self.config.detail_pos_x, self.config.detail_pos_y)
-        self.parent_app.rd_scene.addItem(self.detail_text_item)
-
-        self.MT_text_item = MixTextItem('')
-        self.MT_text_item.setDefaultTextColor(Qt.black)
-        self.MT_text_item.setFont(detail_font)
-        self.MT_text_item.document().setDocumentMargin(0)
-        self.MT_text_item.setPos(self.config.detail_pos_x, self.config.detail_pos_y)
-        self.parent_app.rd_scene.addItem(self.MT_text_item)
-        self.MT_text_item.setVisible(False)
-
-
-        ATK_DEF_number_font = decrypt_font(self.config.ATK_DEF_font)
-        ATK_DEF_number_font.setPixelSize(self.config.ATK_DEF_number_size)
-        ATK_DEF_number_font.setLetterSpacing(QFont.AbsoluteSpacing, -5)
-        self.ATK_number_item = MixTextItem('', duplicate=True)
-        self.ATK_number_item.setDefaultTextColor(Qt.white)
-        self.ATK_number_item.setFont(ATK_DEF_number_font)
-        self.ATK_number_item.document().setDocumentMargin(0)
-        self.ATK_number_item.setPos(self.config.ATK_number_x, self.config.ATK_number_y)
-        self.ATK_number_item.setTextWidth(self.config.ATK_DEF_number_width)
-        text_option = QTextOption()
-        text_option.setAlignment(Qt.AlignRight)
-        self.ATK_number_item.document().setDefaultTextOption(text_option)
-        self.ATK_number_item.enableOutline(True)
-        self.ATK_number_item.setOutlineStyle(color=QColor(0, 0, 0), thickness=6)
-        self.parent_app.rd_scene.addItem(self.ATK_number_item)
-
-        self.DEF_number_item = MixTextItem('', duplicate=True)
-        self.DEF_number_item.setDefaultTextColor(Qt.white)
-        self.DEF_number_item.setFont(ATK_DEF_number_font)
-        self.DEF_number_item.document().setDocumentMargin(0)
-        self.DEF_number_item.setPos(self.config.DEF_number_x, self.config.DEF_number_y)
-        self.DEF_number_item.setTextWidth(self.config.ATK_DEF_number_width)
-        text_option = QTextOption()
-        text_option.setAlignment(Qt.AlignRight)
-        self.DEF_number_item.document().setDefaultTextOption(text_option)
-        self.DEF_number_item.enableOutline(True)
-        self.DEF_number_item.setOutlineStyle(color=QColor(0, 0, 0), thickness=6)
-        self.parent_app.rd_scene.addItem(self.DEF_number_item)
-
-        self.Max_number_item = MixTextItem('', duplicate=True)
-        self.Max_number_item.setDefaultTextColor(Qt.white)
-        self.Max_number_item.setFont(ATK_DEF_number_font)
-        self.Max_number_item.document().setDocumentMargin(0)
-        self.Max_number_item.setPos(self.config.Max_number_x, self.config.Max_number_y)
-        self.Max_number_item.setTextWidth(self.config.ATK_DEF_number_width)
-        text_option = QTextOption()
-        text_option.setAlignment(Qt.AlignRight)
-        self.Max_number_item.document().setDefaultTextOption(text_option)
-        self.Max_number_item.enableOutline(True)
-        self.Max_number_item.setOutlineStyle(color=QColor(0, 0, 0), thickness=6)
-        self.parent_app.rd_scene.addItem(self.Max_number_item)
-
-        renderer = QSvgRenderer(decrypt_svg(self.config.copyright_svgs[0]))
-        self.copyright_item = QGraphicsSvgItem()
-        self.copyright_item.setSharedRenderer(renderer)
-        self.copyright_item.setPos(self.config.copyright_x, self.config.copyright_y)
-        self.copyright_item.setScale(self.config.copyright_scale[0])
-        scale_x = self.config.transform_scale[0]
-        scale_y = 1.0
-        transform = QTransform()
-        transform.scale(scale_x, scale_y)
-        self.copyright_item.setTransform(transform)
-        self.parent_app.rd_scene.addItem(self.copyright_item)
-
-        pack_font = decrypt_font(self.config.tip_font)
-        pack_font.setPixelSize(self.config.pack_font_size)
-        pack_font.setStretch(self.config.pack_stretch)
-        self.card_pack_item = MixTextItem('RD/KP19-JP024')
-        self.card_pack_item.setDefaultTextColor(Qt.white)
-        self.card_pack_item.document().setDocumentMargin(0)
-        self.card_pack_item.setFont(pack_font)
-        self.card_pack_item.setPos(self.config.card_pack_x, self.config.card_pack_y)
-        text_option = QTextOption()
-        text_option.setAlignment(Qt.AlignRight)
-        self.card_pack_item.document().setDefaultTextOption(text_option)
-        self.card_pack_item.setTextWidth(self.config.card_pack_width)
-        self.parent_app.rd_scene.addItem(self.card_pack_item)
-
-
-        self.text_item = MixTextItem('')
-        self.text_item.setDefaultTextColor(Qt.black)
-        self.text_item.document().setDocumentMargin(self.config.text_margin)
-        font = decrypt_font(self.config.text_font)
-        font.setPixelSize(self.config.text_size)
-        self.text_item.setFont(font)
-
-        self.rect_width = self.config.rect_width + 2 * self.config.text_margin
-        self.rect_height = self.config.rect_height + 2 * self.config.text_margin
-        self.rect_pos = (self.config.rect_pos_x - self.config.text_margin, self.config.rect_pos_y - self.config.text_margin)
-        self.text_display_rect = QRectF(self.rect_pos[0], self.rect_pos[1],
-            self.rect_width, self.rect_height)
-
-        self.text_item.setTextWidth(self.rect_width)
-        text_option = QTextOption()
-        text_option.setAlignment(Qt.AlignJustify)
-        self.text_item.document().setDefaultTextOption(text_option)
-        self.text_item.setPos(self.rect_pos[0], self.rect_pos[1])
-        self.parent_app.rd_scene.addItem(self.text_item)
-
-
-        self.holo_item = QGraphicsPixmapItem(decrypt_image_qpixmap(self.config.holo_imgs[0]))
-        self.holo_item.setPos(self.config.holo_x, self.config.holo_y)
-        self.parent_app.rd_scene.addItem(self.holo_item)
-
-        self.water_item = QGraphicsPixmapItem(None)
-        self.parent_app.rd_scene.addItem(self.water_item)
-        self.water_item.setVisible(False)
-
-        self.rare_item = RoundedPixmapItem(None, radius=28)
-        self.parent_app.rd_scene.addItem(self.rare_item)
-        self.rare_item.setVisible(False)
-
-        self.output_format = 0
-        self.output_name = 0
-        self.upload_dir = ''
-        self.save_dir = os.getcwd()
-
-        self.load_demo()
+    def _init_vis_items(self, load_demo):
+        rd_scene.defaults(self)
+        rd_scene.frame_and_attributes(self)
+        rd_scene.name(self)
+        rd_scene.details_and_stats(self)
+        rd_scene.printing_and_effect(self)
+        if load_demo:
+            self.load_demo()
+        else:
+            self.parent_app._rd_demo_image_suppressed = True
         self.parent_app.rd_scene.setSceneRect(self.card_rect)
         self.parent_app.RD_init = True
-        pass
 
     def check_resource(self) -> bool:
         # 资源也可能只在打包目录（sys._MEIPASS）里
@@ -880,7 +237,6 @@ class RDWidget(QWidget):
                 btn.setColor(self.attribute_on_colors[k])
             else:
                 btn.setColor(self.attribute_off_colors[k])
-        pass
 
     def star_clicked(self):
         button = self.sender()
@@ -948,7 +304,6 @@ class RDWidget(QWidget):
             self.icon_item.setVisible(True)
             self.icon_item.setPixmap(decrypt_image_qpixmap(self.config.icon_imgs[text]))
         self.update_MT_text()
-        pass
 
     def update_MT_text(self):
         mt_text = ''
@@ -966,7 +321,6 @@ class RDWidget(QWidget):
         else:
             self.water_item.setVisible(True)
             self.water_item.setPixmap(decrypt_image_qpixmap(self.config.sample))
-        pass
 
     def rare_change(self):
         # 罕贵度分底图和前景两层，前景压在卡面最上层（rarity）
@@ -1067,172 +421,13 @@ class RDWidget(QWidget):
         return visual_lines
 
     def color_btn_clicked(self):
-        button = self.sender()
-        btn_text = button.text
-        other_close_flag = False
-        color = QColor(255, 0, 0)
-        if btn_text == '黑色':
-            self.color_option = 0
-            color = QColor(0, 0, 0)
-        elif btn_text == '白色':
-            self.color_option = 1
-            color = QColor(255, 255, 255)
-        elif btn_text == '金色':
-            self.color_option = 2
-            color = QColor(251, 215, 5)
-        elif btn_text == '红色':
-            self.color_option = 3
-            color = QColor(255, 0, 0)
-        else:
-            custom_color = QColorDialog.getColor(self.title_color, self)
-            if not custom_color.isValid():
-                other_close_flag = True
-            else:
-                self.color_option = 4
-                color = custom_color
-
-        if other_close_flag:
-            return
-
-        self.mix_mode_flag = False
-        self.title_color = color
-        self.mix_name_item.setVisible(False)
-        for i in range(self.config.NAME_LIST_LEN):
-            self.mix_name_list[i].setVisible(False)
-        self.update_card_name()
-
-        for btn in self.color_btn_list:
-            if btn is button:
-                btn.display_ring()
-            else:
-                btn.hide_ring()
-        for btn in self.color_advanced_list:
-            btn.hide_ring()
-        pass
+        name_style.solid(self, self.sender(), separate_items=True)
 
     def change_color_mode(self, checked: bool):
-        if checked:
-            if self.color_btn_hbox.parent():
-                self.color_vbox.removeItem(self.color_btn_hbox)
-            for btn in self.color_btn_list:
-                btn.setVisible(False)
-            if self.color_advanced_hbox.parent() is None:
-                self.color_vbox.addLayout(self.color_advanced_hbox)
-            for btn in self.color_advanced_list:
-                btn.setVisible(True)
-        else:
-            if self.color_advanced_hbox.parent():
-                self.color_vbox.removeItem(self.color_advanced_hbox)
-            for btn in self.color_advanced_list:
-                btn.setVisible(False)
-            if self.color_btn_hbox.parent() is None:
-                self.color_vbox.addLayout(self.color_btn_hbox)
-            for btn in self.color_btn_list:
-                btn.setVisible(True)
-        pass
+        name_style.switch_palette(self, checked)
 
     def advanced_btn_clicked(self):
-        button = self.sender()
-        btn_text = button.text
-        other_close_flag = False
-        if btn_text == '银字':
-            self.mix_option = 0
-            self.outline_enabled = True
-            self.outline_color = QColor(0, 0, 0)
-            self.outline_thickess = 5
-            self.shadow_flag = True
-            self.shadow_color = QColor(0, 0, 0)
-            self.shadow_blur_size = 5
-            self.shadow_x_offset = 1.2
-            self.shadow_y_offset = 2
-            self.gradient_flag = True
-            self.gradient_process = [[True, 0, QColor(222, 222, 222)], [True, 0.21, QColor(255, 255, 255)],
-                [True, 0.42, QColor(217, 217, 217)], [True, 0.52, QColor(141, 141, 141)],
-                [True, 0.66, QColor(161, 161, 161)], [True, 1, QColor(255, 255, 255)]]
-            self.single_color = QColor(0, 0, 0)
-        elif btn_text == '金字':
-            self.mix_option = 1
-            self.outline_enabled = True
-            self.outline_color = QColor(0, 0, 0)
-            self.outline_thickess = 5
-            self.shadow_flag = True
-            self.shadow_color = QColor(0, 0, 0)
-            self.shadow_blur_size = 5
-            self.shadow_x_offset = 1.2
-            self.shadow_y_offset = 2
-            self.gradient_flag = True
-            self.gradient_process = [[True, 0, QColor(255, 220, 0)], [True, 0.23, QColor(255, 255, 255)],
-                [True, 0.42, QColor(255, 220, 0)], [True, 0.52, QColor(181, 129, 0)],
-                [True, 0.73, QColor(255, 220, 0)], [True, 1, QColor(255, 220, 0)]]
-            self.single_color = QColor(0, 0, 0)
-        elif btn_text == '青字':
-            self.mix_option = 2
-            self.outline_enabled = True
-            self.outline_color = QColor(0, 0, 0)
-            self.outline_thickess = 5
-            self.shadow_flag = True
-            self.shadow_color = QColor(0, 0, 0)
-            self.shadow_blur_size = 5
-            self.shadow_x_offset = 1.2
-            self.shadow_y_offset = 2
-            self.gradient_flag = True
-            self.gradient_process = [[True, 0, QColor(76, 255, 190)], [True, 0.23, QColor(255, 255, 255)],
-                [True, 0.42, QColor(0, 255, 174)], [True, 0.54, QColor(0, 153, 163)],
-                [True, 0.73, QColor(0, 255, 174)], [True, 1, QColor(76, 244, 255)]]
-            self.single_color = QColor(0, 0, 0)
-        elif btn_text == '红字':
-            self.mix_option = 3
-            self.outline_enabled = True
-            self.outline_color = QColor(0, 0, 0)
-            self.outline_thickess = 5
-            self.shadow_flag = True
-            self.shadow_color = QColor(0, 0, 0)
-            self.shadow_blur_size = 5
-            self.shadow_x_offset = 1.2
-            self.shadow_y_offset = 2
-            self.gradient_flag = False
-            self.gradient_process = [[True, 0, QColor(222, 222, 222)], [True, 0.21, QColor(255, 255, 255)],
-                [True, 0.42, QColor(217, 217, 217)], [True, 0.52, QColor(141, 141, 141)],
-                [True, 0.66, QColor(161, 161, 161)], [True, 1, QColor(255, 255, 255)]]
-            self.single_color = QColor(230, 0, 0)
-        else:
-            dialog = ColorAdvancedDialog(self.outline_enabled_c, self.outline_color_c, self.outline_thickess_c,
-                self.shadow_flag_c, self.shadow_color_c, self.shadow_blur_size_c, self.shadow_x_offset_c,
-                self.shadow_y_offset_c, self.gradient_flag_c, self.gradient_process_c, self.single_color_c, self)
-            if dialog.exec_():
-                self.mix_option = 4
-                self.outline_enabled = self.outline_enabled_c = dialog.outline_enabled
-                self.outline_color = self.outline_color_c = dialog.outline_color
-                self.outline_thickess = self.outline_thickess_c = dialog.outline_thickess
-                self.shadow_flag = self.shadow_flag_c = dialog.shadow_flag
-                self.shadow_color = self.shadow_color_c = dialog.shadow_color
-                self.shadow_blur_size = self.shadow_blur_size_c = dialog.shadow_blur_size
-                self.shadow_x_offset = self.shadow_x_offset_c = dialog.shadow_x_offset
-                self.shadow_y_offset = self.shadow_y_offset_c = dialog.shadow_y_offset
-                self.gradient_flag = self.gradient_flag_c = dialog.gradient_flag
-                self.gradient_process = self.gradient_process_c = dialog.gradient_process
-                self.single_color = self.single_color_c = dialog.single_color
-            else:
-                other_close_flag = True
-            pass
-
-        if other_close_flag:
-            return
-        self.mix_mode_flag = True
-        self.update_mix_param()
-        self.card_name_item.setVisible(False)
-        for i in range(self.config.NAME_LIST_LEN):
-            self.card_name_list[i].setVisible(False)
-        self.update_card_name()
-
-        for btn in self.color_advanced_list:
-            if btn is button:
-                btn.display_ring()
-            else:
-                btn.hide_ring()
-        for btn in self.color_btn_list:
-            btn.hide_ring()
-        pass
+        name_style.advanced(self, self.sender(), separate_items=True, rush=True)
 
     def update_shadow_ratio(self):
         W, H = self.config.card_w, self.config.card_h
@@ -1244,7 +439,6 @@ class RDWidget(QWidget):
             self.shadow_vis_ratio = 1.0 * view_width / W
         else:
             self.shadow_vis_ratio = 1.0 * view_height / H
-        pass
 
     def update_mix_param(self):
         self.mix_name_item.enableOutline(self.outline_enabled)
@@ -1276,7 +470,6 @@ class RDWidget(QWidget):
             self.shadow_list[i].setBlurRadius(self.shadow_blur_size * self.shadow_vis_ratio)
             self.shadow_list[i].setXOffset(self.shadow_x_offset * self.shadow_vis_ratio)
             self.shadow_list[i].setYOffset(self.shadow_y_offset * self.shadow_vis_ratio)
-        pass
 
     def update_ATK(self):
         text = self.ATK_edit.text()
@@ -1308,6 +501,10 @@ class RDWidget(QWidget):
             rd_frame._rd_refit_effect_text(self)
         except Exception:
             _tab_log("RD 效果文字按字号排版失败:\n" + traceback.format_exc())
+
+        if getattr(self, "_rd_effect_layout_ready", False):
+            from effect_layout import _apply_effect_layout_to_editor
+            _apply_effect_layout_to_editor(self)
 
     def check_fit_in(self, text):
         font = self.text_item.font()
@@ -1363,21 +560,18 @@ class RDWidget(QWidget):
         if dialog.exec_():
             self.output_format = dialog.format
             self.output_name = dialog.name
-        pass
 
     def load_image_nocrop(self):
         file_name, _ = QFileDialog.getOpenFileName(self, '选择本地图片', self.upload_dir, 'Image Files (*.png *.jpg *.bmp)')
         self.upload_dir = os.path.dirname(file_name)
         if file_name:
             self.set_card_img_nocrop(file_name)
-        pass
 
     def load_image_crop(self):
         file_name, _ = QFileDialog.getOpenFileName(self, '选择本地图片', self.upload_dir, 'Image Files (*.png *.jpg *.bmp)')
         self.upload_dir = os.path.dirname(file_name)
         if file_name:
             self.set_card_img_crop(file_name)
-        pass
 
     def set_card_img_nocrop(self, img_path):
         with Image.open(img_path) as source:
@@ -1394,7 +588,6 @@ class RDWidget(QWidget):
             self.card_img = qpixmap_to_pillow(pixmap)
             self.transform_normal_img()
             self._store_uploaded_image()
-        pass
 
     def _store_uploaded_image(self):
         if not rd_panel._editing_rd_card(self):
@@ -1420,7 +613,6 @@ class RDWidget(QWidget):
         worker.signals.finished.connect(self.after_info_fetch)
         self.parent_app.show_loading_gif()
         self.threadpool.start(worker)
-        pass
 
     def fetch_info(self):
         card_pass = self.card_pass_edit.text()
@@ -1488,14 +680,13 @@ class RDWidget(QWidget):
                 response = requests.get(url, timeout=5)
                 file_content = io.BytesIO(response.content)
                 self.card_pass_list = np.load(file_content)
-            except Exception as e:
+            except Exception:
                 return
         if self.card_pass_list is not None:
             random_pass = np.random.choice(self.card_pass_list)
             cardpass = str(random_pass).zfill(9)
             self.card_pass_edit.setText(cardpass)
             self.on_cardpass_return()
-        pass
 
     def on_save_image(self):
         if self.output_name == 0:
@@ -1511,7 +702,6 @@ class RDWidget(QWidget):
         if file_name:
             self.save_dir = os.path.dirname(file_name)
             self.save_image(file_name)
-        pass
 
     def save_image(self, file_name=''):
         if not file_name:
@@ -1553,7 +743,6 @@ class RDWidget(QWidget):
             else:
                 btn.setStarColor(self.star_undo_color)
                 btn.setCircleColor(self.bg_undo_color)
-        pass
 
     def load_demo(self):
         self.card_name_edit.setText(self.config.demo_card_name)
@@ -1581,5 +770,3 @@ class RDWidget(QWidget):
 
         self.card_img = decrypt_image_pillow(self.config.demo_show_img)
         self.transform_normal_img()
-        pass
-    pass

@@ -58,15 +58,18 @@ class ProjectAccess:
             return copy.deepcopy(self.manager._collect_editor_data_fast())
         return copy.deepcopy(tab.get("data") or {})
 
-    def capture(self):
-        from language_switch import _card_uid
-        self.flush()  # 把刚更换的卡图引用也纳入本批快照。
+    def capture(self, *, readonly=False):
+        from editors.card_ids import _card_uid
+        if not readonly:
+            self.flush()  # 把刚更换的卡图引用也纳入本批快照。
         cards, packs, images = {}, {}, {}
         for pack in self.manager.packs:
             key = self.pack_id(pack)
             packs[key] = {"title": pack.get("title", ""), "tabs": [], "diy": copy.deepcopy(pack.get("diy", {}))}
             for tab in pack["tabs"]:
-                uid = _card_uid(self.manager, tab)
+                uid = tab.get("_card_uid") if readonly else _card_uid(self.manager, tab)
+                if uid is None:
+                    continue
                 document = card_document(tab)
                 if self.manager._current_tab() is tab:
                     document["data"] = self.data(tab)
@@ -80,10 +83,11 @@ class ProjectAccess:
         return cards, packs, images
 
     def new_card(self, name, source=None):
-        from card_tabs import _FALLBACK_IMAGE_BASE64, _tab_title_from_data
+        from editors.tab_storage import _FALLBACK_IMAGE_BASE64, _tab_title_from_data
         if source is None:
             tab = self.manager._new_default_tab()
             tab["data"].pop("_search_card_id", None)
+            tab["data"].pop("cdb_original", None)
             tab["data"].pop("_image_ref", None)
             tab["data"].update(name="新卡片", effect_text="", lb_text="", cardpass="", cardpack="",
                                ATK="", DEF="", level=0, image=_FALLBACK_IMAGE_BASE64)
@@ -95,6 +99,8 @@ class ProjectAccess:
         tab["title"] = _tab_title_from_data(tab.get("data"), "新卡片")
         if isinstance(tab.get("diy"), dict):
             tab["diy"].pop("ai", None)
+            if tab["diy"].get("tests"):
+                tab["diy"]["tests"]["results"] = []  # 复制用例，要求在新卡上重新运行。
         return tab
 
     def flush(self):
@@ -168,7 +174,7 @@ class ProjectAccess:
         return manager.packs[manager.current_pack_index], manager._current_tab()
 
     def changed(self, tab):
-        from card_tabs import _tab_title_from_data
+        from editors.tab_storage import _tab_title_from_data
         tab["title"] = _tab_title_from_data(tab["data"], tab.get("title", "新卡片"))
         self.manager._render_cache.pop(id(tab), None)
         if self.manager._current_tab() is tab:

@@ -9,7 +9,7 @@ from PyQt5.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
 from blocks import SCRIPT_TYPES, build, type_bits
 from blocks.compile import CompileError, tokens
-from blocks.script import parse, render
+from blocks.script import make_program
 from ygopack import mdpro3, sqlite
 from . import script_library, store
 
@@ -74,15 +74,6 @@ def _input(workbench, tab, action):
     return result["lua"], code, (result["desc"], result["pdesc"], result["strings"])
 
 
-def make_program(source, code, texts, card_code):
-    program = parse(source, code)
-    render(program, card_code)      # 写入草稿前完成字段、编号绑定和接口检查
-    desc, pdesc, strings = texts
-    program.update(desc=desc, pdesc=pdesc, hints=[{"block": "ls_hint", "index": i, "text": s}
-                                                  for i, s in enumerate(strings) if s])
-    return program
-
-
 def change(workbench, action):
     tab, _ = workbench.current()
     if tab is None:
@@ -96,6 +87,8 @@ def change(workbench, action):
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         diy["blocks"] = previous["blocks"]
+        if "convert_notes" in previous:
+            diy["convert_notes"] = previous["convert_notes"]
         if previous.get("script"):
             diy["script"] = previous["script"]
         else:

@@ -10,7 +10,15 @@
 #ifndef ArtHash
   #error Supply /DArtHash with the SHA-256 of the artwork ZIP.
 #endif
-#define ProductVersion GetStringFileInfo(SourcePath + "..\dist\YGODIY\YGODIY.exe", "ProductVersion")
+#ifndef ProgramFile
+  #define ProgramFile SourcePath + "..\dist\YGODIY\YGODIY.exe"
+#endif
+#define ProductVersion GetStringFileInfo(ProgramFile, "ProductVersion")
+#ifdef ExpectedVersion
+  #if ProductVersion != ExpectedVersion
+    #error The selected executable does not match the requested release version.
+  #endif
+#endif
 #define Bundle "YGODIY-" + ProductVersion + "-Windows-x64"
 #define ArtArchive "YGODIY-" + ProductVersion + "-HD-Art.zip"
 [Setup]

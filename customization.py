@@ -1,7 +1,4 @@
-"""自定义防伪与版权：下拉里可增删改名的自定义项。
-
-由补丁分片 p16、p17、p18 整理而来。
-"""
+"""自定义防伪与版权：下拉里可增删改名的自定义项。"""
 
 import base64
 import copy
@@ -11,167 +8,27 @@ import os
 import traceback
 
 from PIL import Image
-from PyQt5.QtCore import QEvent, QObject, QTimer, Qt
+from PyQt5.QtCore import QEvent, QObject, Qt, QTimer
 from PyQt5.QtGui import QBrush, QFont, QPixmap
 from PyQt5.QtWidgets import QFileDialog, QGraphicsPixmapItem, QInputDialog, QLineEdit, QMenu, QMessageBox
 
-from common import _safe_call, _tab_log, _toggle_checked, _widget_scene
-
-
-_CUSTOM_OPTION_TEXT = "自定义"
-_CUSTOM_HOLO_ATTR = "_ygodiy_custom_holo_image"
-_CUSTOM_COPY_ATTR = "_ygodiy_custom_copyright_text"
-_CUSTOM_HOLO_ITEMS_ATTR = "_ygodiy_custom_holo_items"
-_CUSTOM_COPY_ITEMS_ATTR = "_ygodiy_custom_copyright_items"
-_CUSTOM_HOLO_ACTIVE_ATTR = "_ygodiy_custom_holo_active"
-_CUSTOM_COPY_ACTIVE_ATTR = "_ygodiy_custom_copyright_active"
-_CUSTOM_ITEM_ROLE_PREFIX = "ygodiy-custom-item:"
-_CUSTOM_ACTION_ROLE = "ygodiy-custom-action"
-
-_CUSTOM_CONFIG = {
-    "holo": {
-        "selector": "holo_selector",
-        "items_attr": _CUSTOM_HOLO_ITEMS_ATTR,
-        "active_attr": _CUSTOM_HOLO_ACTIVE_ATTR,
-        "value_attr": _CUSTOM_HOLO_ATTR,
-        "value_key": "image",
-        "legacy_value": "custom_holo_image",
-        "legacy_name": "custom_holo_name",
-        "last_index_attr": "_ygodiy_last_holo_combo_index",
-        "toggle": "toggle_holo",
-        "label": "防伪",
-    },
-    "copyright": {
-        "selector": "copyright_selector",
-        "items_attr": _CUSTOM_COPY_ITEMS_ATTR,
-        "active_attr": _CUSTOM_COPY_ACTIVE_ATTR,
-        "value_attr": _CUSTOM_COPY_ATTR,
-        "value_key": "text",
-        "legacy_value": "custom_copyright_text",
-        "legacy_name": "custom_copyright_name",
-        "last_index_attr": "_ygodiy_last_copyright_combo_index",
-        "toggle": "toggle_copy",
-        "label": "版权",
-    },
-}
-
-
-def _customization_log(message):
-    try:
-        _tab_log(str(message))
-    except Exception:
-        pass
-
-
-def _custom_config(kind):
-    return _CUSTOM_CONFIG["holo" if kind == "holo" else "copyright"]
-
-
-def _custom_selector(editor, kind):
-    return getattr(editor, _custom_config(kind)["selector"], None)
-
-
-def _combo_role(selector, index):
-    if selector is None or index < 0:
-        return ""
-    try:
-        value = selector.itemData(index, Qt.UserRole)
-    except Exception:
-        return ""
-    return str(value or "")
-
-
-def _custom_item_id_from_role(role):
-    value = str(role or "")
-    if value.startswith(_CUSTOM_ITEM_ROLE_PREFIX):
-        return value[len(_CUSTOM_ITEM_ROLE_PREFIX) :]
-    return ""
-
-
-def _selected_custom_item_id(editor, kind):
-    selector = _custom_selector(editor, kind)
-    if selector is None:
-        return ""
-    return _custom_item_id_from_role(_combo_role(selector, selector.currentIndex()))
-
-
-def _custom_items(editor, kind):
-    config = _custom_config(kind)
-    value = getattr(editor, config["items_attr"], None)
-    return value if isinstance(value, list) else []
-
-
-def _normalize_custom_items(editor, kind):
-    config = _custom_config(kind)
-    raw_items = getattr(editor, config["items_attr"], None)
-    items = []
-    seen_ids = set()
-    seen_names = set()
-    if isinstance(raw_items, list):
-        for raw in raw_items:
-            if not isinstance(raw, dict):
-                continue
-            value_key = config["value_key"]
-            value = str(raw.get(value_key, "") or "")
-            if not value:
-                continue
-            item_id = str(raw.get("id", "") or os.urandom(8).hex())
-            if item_id in seen_ids:
-                item_id = os.urandom(8).hex()
-            if kind == "holo":
-                fallback_name = "防伪图片"
-            else:
-                fallback_name = value[:120] or "自定义项目"
-            name = str(raw.get("name", "") or fallback_name).strip()
-            if not name or name == _CUSTOM_OPTION_TEXT or name in seen_names:
-                base = name or "自定义项目"
-                candidate = base
-                suffix = 2
-                while (
-                    candidate == _CUSTOM_OPTION_TEXT or candidate in seen_names
-                ):
-                    candidate = f"{base} ({suffix})"
-                    suffix += 1
-                name = candidate
-            item = dict(raw)
-            item["id"] = item_id
-            item["name"] = name
-            item[value_key] = value
-            items.append(item)
-            seen_ids.add(item_id)
-            seen_names.add(name)
-    setattr(editor, config["items_attr"], items)
-    return items
-
-
-def _custom_item_by_id(editor, kind, item_id):
-    for item in _custom_items(editor, kind):
-        if str(item.get("id", "")) == str(item_id):
-            return item
-    return None
-
-
-def _selected_custom_item(editor, kind):
-    return _custom_item_by_id(
-        editor,
-        kind,
-        _selected_custom_item_id(editor, kind),
-    )
-
-
-def _unique_custom_name(editor, kind, desired_name, exclude_id=""):
-    base = str(desired_name or "").strip() or "自定义项目"
-    names = {
-        str(item.get("name", ""))
-        for item in _custom_items(editor, kind)
-        if str(item.get("id", "")) != str(exclude_id or "")
-    }
-    candidate = base
-    suffix = 2
-    while candidate == _CUSTOM_OPTION_TEXT or candidate in names:
-        candidate = f"{base} ({suffix})"
-        suffix += 1
-    return candidate
+from common import _safe_call, _toggle_checked, _widget_scene
+from editors.custom_items import (
+    _CUSTOM_ACTION_ROLE,
+    _CUSTOM_ITEM_ROLE_PREFIX,
+    _CUSTOM_OPTION_TEXT,
+    _combo_role,
+    _custom_config,
+    _custom_item_by_id,
+    _custom_item_id_from_role,
+    _custom_items,
+    _custom_selector,
+    _customization_log,
+    _normalize_custom_items,
+    _selected_custom_item,
+    _selected_custom_item_id,
+    _unique_custom_name,
+)
 
 
 def _set_combo_index_blocked(selector, index):
@@ -1004,7 +861,7 @@ def _sync_customization_selection(editor):
         _activate_combo_selection(editor, kind, notify=False)
 
 
-def _copy_customization_state(source, target):
+def _copy_customization_state(source, target, *, keep_selection=False):
     if source is None or target is None or source is target:
         return
     for kind in ("holo", "copyright"):
@@ -1012,7 +869,7 @@ def _copy_customization_state(source, target):
         items = copy.deepcopy(_normalize_custom_items(source, kind))
         setattr(target, config["items_attr"], items)
         _normalize_custom_items(target, kind)
-        active_id = _selected_custom_item_id(source, kind)
+        active_id = _selected_custom_item_id(target if keep_selection else source, kind)
         setattr(target, config["active_attr"], active_id)
         current_id = _selected_custom_item_id(target, kind)
         target_selector = _custom_selector(target, kind)
@@ -1033,18 +890,3 @@ def _mirror_customization_to_otcg(editor):
     app = getattr(editor, "parent_app", None)
     target = getattr(app, "otcg_widget", None)
     _copy_customization_state(editor, target)
-
-
-def _sync_rd_overlay_controls_with_customization(rd_editor, otcg_editor):
-    result = _prev_custom_sync_rd_overlay_controls(rd_editor, otcg_editor)
-    if rd_editor is None or otcg_editor is None:
-        return result
-    try:
-        _copy_customization_state(otcg_editor, rd_editor)
-    except Exception:
-        pass
-    return result
-
-
-# 子系统之间互相引用：放在模块末尾导入（此时本模块的定义都已就绪），循环导入也能成立。
-from rd_frame import _prev_custom_sync_rd_overlay_controls

@@ -1,14 +1,13 @@
 """旧存档（Effect Model v0.2，工作台模板编辑器存的）→ v0.3 积木树。
 
-尽量逐项换成积木：效果类型、时机、次数、发动条件、代价、对象、常用处理、常用永续效果。
-换不了的部分变成「自定义 Lua」积木（中文写明原来是什么）并列进 notes，原存档整份留在 legacy_v02 里，什么都不丢。
+默认以整卡脚本积木保留原来的处理顺序、条件、文字和提示。常用积木是供玩家复核的简化版本。
 """
 
 import copy
 
+from . import SCHEMA
 from .catalog import new
 
-SCHEMA = "ygodiy-blocks/0.3"
 WHERE = {"mzone": "mzone", "field": "field", "szone": "szone", "hand": "hand", "deck": "deck", "grave": "grave",
          "banished": "banished", "extra": "extra", "fzone": "field", "pzone": "szone"}
 RANGE = {"mzone": "mzone", "szone": "szone", "fzone": "fzone", "pzone": "pzone", "hand": "hand", "grave": "grave",
@@ -142,6 +141,8 @@ class Converter:
             if op == ">=" and n == 1:
                 return new("exists", cards=[src])
             return new("compare", op=op, left=[new("count_of", cards=[src])], right=[new("num", value=int(n))])
+        if k == "self_location" and c.get("activated_from") == "set":
+            return new("activated_from_set")
         if k in ("own_turn", "opponent_turn"):
             return new("turn", player="you" if k == "own_turn" else "opp")
         if k == "value_compare":
@@ -295,6 +296,8 @@ class Converter:
     def limit(self, eff):
         keys = eff.get("limit") or []
         keys = keys if isinstance(keys, list) else [keys]
+        if len(keys) > 1:
+            self.note("多重次数限制只保留了第一项")
         limits = self.model.get("limits") or {}
         for k in keys:
             spec = limits.get(k, k) if isinstance(k, str) else k
@@ -329,9 +332,7 @@ class Converter:
         if set(events) == {"normal_summon_success", "special_summon_success"}:
             node["event"] = "summon_both"
         elif all(e in summon for e in events):
-            node["event"] = summon[events[0]]
-            if len(events) > 1:
-                self.note("「召唤·特殊召唤」两个时机，积木只能选一个，先用了「%s」" % ("召唤" if node["event"] == "summon" else "特殊召唤"))
+            node["event"] = "+".join(dict.fromkeys(summon[event] for event in events))
         elif ev == "sent_to_gy":
             node["event"] = "field_to_grave" if on.get("from") == ["field"] else "to_grave"
             if on.get("from") and on.get("from") != ["field"] or on.get("turn"):
@@ -363,6 +364,10 @@ class Converter:
 
     def effect(self, eff):
         t = eff.get("type")
+        if eff.get("modes"):
+            self.note("发动时选择的效果分支未转换")
+        if eff.get("restrict"):
+            self.note("发动前后的行动限制未转换")
         if t == "continuous" and eff.get("on") and eff.get("do"):
             return self.listener(eff)
         if t == "continuous":
@@ -489,24 +494,54 @@ class Converter:
                 self.note("没能转换（%s），没有转换" % ex)
         self.where = ""
         for r in self.model.get("rules", []):
+            if r.get("rule") == "activate_from_hand":
+                conditions = self.conds(r.get("condition"))
+                if r.get("condition") and not conditions:
+                    self.note("手卡发动条件无法保留，已省略手卡发动许可")
+                else:
+                    effects.append(new("activate_from_hand", condition=conditions))
+                continue
             self.note("规则文字「%s」没有对应的积木，没有转换" % r.get("rule"))
         out = {"schema": SCHEMA, "effects": effects}
         if self.model.get("summon"):
             out["summon"] = copy.deepcopy(self.model["summon"])
             if self.model.get("limits"):          # 出场限制里的次数额度
                 out["limits"] = copy.deepcopy(self.model["limits"])
-        if self.notes or self.model.get("rules"):
-            out["legacy_v02"] = copy.deepcopy(self.model)
+        if self.model.get("card", {}).get("rule_names"):
+            self.note("规则卡名未转换")
+        out["legacy_v02"] = copy.deepcopy(self.model)
         return out
 
 
-def convert(model, kind="monster"):
-    """v0.2 的存档（不含 card 块也行）→ (v0.3 积木树（不含 card 块）, 没能完全转换的说明列表)。"""
+def simplify(model, kind="monster"):
+    """仅在明确选择简化或旧脚本无法生成时使用，保留每一条差异。"""
     c = Converter(model, kind)
     out = c.convert()
-    for n in walk_tokens(out):
+    for n in walk_tokens(out["effects"]):
         n["def"] = n.pop("def_", n.get("def", 0))
     return out, c.notes
+
+
+def convert(model, kind="monster", card=None):
+    from effect_model import build
+    from effect_model.model.normalize import diy_tokens
+    from .script import make_program
+    info = {"kind": kind, "code": 0, "name": "", **(model.get("card") or {}), **(card or {})}
+    source = dict(model, card=info)
+    try:
+        result = build(source)
+        texts = result["desc"], result["pdesc"], result["strings"]
+        program = make_program(result["lua"], info["code"], texts, info["code"])
+        program["token_cards"] = [
+            new("create_token", name=t["name"], atk=t["atk"], level=t["level"], race=t["race"],
+                attribute=t["attribute"], count_n=[], **{"def": t["def"]}) for _, t in diy_tokens(source)
+        ]
+    except (ValueError, LookupError, TypeError, RuntimeError, AttributeError) as error:
+        out, notes = simplify(model, kind)
+        return out, ["旧脚本无法完整重建，已回退到简化积木，请复核：%s" % error, *notes]
+    # 完整脚本已包含召唤手续，不再额外登记同一份效果。
+    out = {"schema": SCHEMA, "effects": [program], "legacy_v02": copy.deepcopy(model)}
+    return out, []
 
 
 def walk_tokens(node):

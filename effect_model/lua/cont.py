@@ -1,9 +1,9 @@
 """v0.2 新增的永续效果写法（照萌卡官方脚本）。每个方法返回注册这个效果的语句列表。"""
 
+from ..counters import counter_code
 from ..model import applies, is_ref
 from .common import LOC, sides
-
-from ..counters import counter_code
+from .conditions import cond_exprs
 
 
 def _value(ap):
@@ -33,8 +33,6 @@ SIMPLE = {
 # 只在原来就有写法的单独一条之外才走 SIMPLE 的（不改变已有样例的输出）
 NEW_SIMPLE = set(SIMPLE) - {"atk_update"}
 REASON = {"battle": "REASON_BATTLE", "effect": "REASON_EFFECT"}
-SUMMON_TYPE = {"fusion": "SUMMON_TYPE_FUSION", "synchro": "SUMMON_TYPE_SYNCHRO", "xyz": "SUMMON_TYPE_XYZ",
-               "link": "SUMMON_TYPE_LINK", "ritual": "SUMMON_TYPE_RITUAL", "pendulum": "SUMMON_TYPE_PENDULUM"}
 
 
 class ContMixin:
@@ -86,7 +84,7 @@ class ContMixin:
         if not self.eff["condition"]:
             return None
         pre = []
-        exprs = self.cond_exprs(self.eff["condition"], pre)
+        exprs = cond_exprs(self, self.eff["condition"], pre)
         name = "s.contcon%d" % self.k
         self.g.add_func("function %s(e)\n\tlocal tp=e:GetHandlerPlayer()\n%s\treturn %s\nend" % (
             name, "".join("\t%s\n" % p for p in pre), " and ".join(exprs)))

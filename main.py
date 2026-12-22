@@ -79,9 +79,6 @@ class YuGiOhApp(QWidget):
         # 程序图标；窗口不超出屏幕
         app_window._apply_application_icon(self)
         QtCore.QTimer.singleShot(0, lambda window=self: app_window._apply_application_icon(window))
-        output_path = os.environ.get("YGODIY_RD_DIAGNOSTIC")
-        if output_path:
-            QtCore.QTimer.singleShot(2500, lambda: diagnostics._export_rd_diagnostic(self, output_path))
         QtCore.QTimer.singleShot(0, lambda window=self: app_window._fit_main_window_to_screen(window))
         QtCore.QTimer.singleShot(300, lambda window=self: app_window._fit_main_window_to_screen(window))
 
@@ -186,8 +183,6 @@ class YuGiOhApp(QWidget):
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setFrameShape(QScrollArea.NoFrame)
 
-
-
         self.right_layout.addWidget(self.scroll_area)
         self.right_widget = QWidget(self)
         self.right_widget.setLayout(self.right_layout)
@@ -211,8 +206,6 @@ class YuGiOhApp(QWidget):
         else:
             self.resize(int(0.85 * screen_width), int(0.8 * screen_height))
         self.center()
-
-
 
     def show_loading_gif(self):
         view_width = self.view.width()
@@ -267,7 +260,6 @@ class YuGiOhApp(QWidget):
                 self.past_widget.update_card_name()
         pass
 
-
     def showEvent(self, event):
         if self.current_mode == getattr(self, "_guide_mode_index", -1):
             return super().showEvent(event)
@@ -305,7 +297,7 @@ class YuGiOhApp(QWidget):
             return support_dialog.open_from_combo(self)
         if getattr(self, '_of_last_mode', None) is None and self.current_mode in overframe._OF_SYNC_MODES:
             self._of_last_mode = self.current_mode
-        result = language_switch._switch_mode_keeping_language(self, index, self._switch_mode_styled)
+        result = language_switch._switch_mode_keeping_language(self, index)
         try:
             language_switch._ai_install_toggles(self)  # 某个面板若是切过去才建好的，这时补上（已有的不会重复加）
         except Exception:
@@ -321,7 +313,7 @@ class YuGiOhApp(QWidget):
 
     def _switch_mode_styled(self, index: int):
         try:
-            return mode_styles._mode_style_switch(self, index, YuGiOhApp._switch_mode_manga)
+            return mode_styles._mode_style_switch(self, index)
         except Exception:
             _tab_log("切换模式显示设置失败:\n" + traceback.format_exc())
             return None
@@ -504,6 +496,7 @@ def main():
     app.setFont(QFont('Microsoft YaHei', 10))
     yugioh = startup.build_with_splash(YuGiOhApp)
     yugioh.show()
+    diagnostics.schedule(yugioh)
     sys.exit(app.exec_())
 
 if __name__ == '__main__':

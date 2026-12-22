@@ -1,13 +1,26 @@
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox, QLabel, QSizePolicy, QGraphicsPixmapItem, QFileDialog
-
-from PyQt5.QtGui import QPixmap, QPainter
-from PyQt5.QtCore import Qt, QSize, QRectF
-from customComponents import RoundedPixmapItem, ToggleButton, OutputSettingDialogSimple
 import json
-from config import BackConfig
 import os
-from utils import decrypt_image_qpixmap, rpath, runtime_resource_exists
 from typing import TYPE_CHECKING
+
+from PyQt5.QtCore import QRectF, QSize, Qt
+from PyQt5.QtGui import QPainter, QPixmap
+from PyQt5.QtWidgets import (
+    QComboBox,
+    QFileDialog,
+    QGraphicsPixmapItem,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from config import BackConfig
+from customComponents import RoundedPixmapItem, ToggleButton
+from editors.output_dialogs import OutputSettingDialogSimple
+from utils import decrypt_image_qpixmap, rpath, runtime_resource_exists
+
 if TYPE_CHECKING:
     from main import YuGiOhApp
 

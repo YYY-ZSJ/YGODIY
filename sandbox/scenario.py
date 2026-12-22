@@ -165,14 +165,18 @@ class Runner:
                 return False
             if "in" in spec and not self.duel.in_zone(entry, spec["in"]):
                 return False
-            return True
+            return Duel.at_slot(entry, spec.get("in"), spec.get("seq"))
         return entry["code"] == spec
 
+    def candidates(self, entries, action, key="card"):
+        spec = {"code": action.get(key), "seq": action.get("seq")}
+        zone = action.get("from", action.get("in"))
+        if zone:
+            spec["in"] = zone
+        return [i for i, entry in enumerate(entries) if self.matches(entry, spec)]
+
     def find(self, entries, a, key="card"):
-        spec = {"code": a.get(key)}
-        if "from" in a:
-            spec["in"] = a["from"]
-        hits = [i for i, e in enumerate(entries) if self.matches(e, spec)]
+        hits = self.candidates(entries, a, key)
         nth = a.get("nth", 0)
         return hits[nth] if len(hits) > nth else None
 
@@ -355,13 +359,21 @@ class Runner:
 
     def on_select_place(self, req, a):
         p, flag = req["player"], req["flag"]
+        # MSG_SELECT_PLACE 的 0 表示可以取消，正常盖放仍需选一个位置。
+        if not req["count"] and a and a["do"] == "cancel_place":
+            self.take()
+            self.duel.respond_bytes([p, 0, 0])
+            return
+        count = req["count"] or 1
         out = []
         for bit in range(32):
-            if not flag & (1 << bit) and len(out) < 3 * req["count"]:
+            if not flag & (1 << bit) and len(out) < 3 * count:
                 pl = p if bit < 16 else 1 - p
                 b = bit % 16
                 loc, seq = (LOC["mzone"], b) if b < 8 else (LOC["szone"], b - 8)
                 out += [pl, loc, seq]
+        if len(out) != 3 * count:
+            raise ScenarioError("没有足够的可选区域")
         self.duel.respond_bytes(out)
 
     on_select_disfield = on_select_place
@@ -408,7 +420,7 @@ class Runner:
         zones = [c["in"]] if "in" in c else ["mzone", "szone", "hand", "grave", "banished", "extra"]
         for z in zones:
             for card in self.duel.query(c.get("player", 0), z):
-                if card["code"] == c["card"]:
+                if card["code"] == c["card"] and Duel.at_slot(card, z, c.get("seq")):
                     return card
         return None
 
@@ -419,7 +431,7 @@ class Runner:
         kind = c["check"]
         p = c.get("player", 0)
         if kind == "count":
-            cards = self.duel.query(p, c["in"])
+            cards = [card for card in self.duel.query(p, c["in"]) if Duel.at_slot(card, c["in"], c.get("seq"))]
             if "card" in c:
                 cards = [x for x in cards if x["code"] == c["card"]]
             val = len(cards)
@@ -464,7 +476,8 @@ class Runner:
         elif kind == "offered":
             key = {"attack": "attackable", "chain": "chains"}.get(c["as"], IDLE_LISTS.get(c["as"], (None,))[0])
             entries = req.get(key, [])
-            val = c.get("_seen", False) if c["as"] == "chain" else any(e["code"] == c["card"] for e in entries)
+            val = c.get("_seen", False) if c["as"] == "chain" else (
+                req.get("player") == p and bool(self.candidates(entries, c)))
             what = "是否可以 %s %s" % (c["as"], self.core.name(c["card"]))
         else:
             raise ScenarioError("不认识的检查 %r" % kind)
@@ -474,6 +487,7 @@ class Runner:
             self.say("✓ %s = %s" % (what, val))
         else:
             self.fail("%s：期望 %s%s，实际 %s" % (what, {"ge": "≥", "le": "≤"}.get(next((k for k in ("ge", "le") if k in c), ""), ""), expect, val))
+        return val
 
     # ------------------------------------------------------------ 日志
 

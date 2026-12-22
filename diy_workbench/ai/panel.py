@@ -41,12 +41,15 @@ class SubmitEdit(QPlainTextEdit):
 class AssistantPanel(QWidget):
     send_requested = pyqtSignal()
     stop_requested = pyqtSignal()
+    pause_requested = pyqtSignal()
     settings_requested = pyqtSignal()
     new_requested = pyqtSignal()
     restore_requested = pyqtSignal(str)
     retry_requested = pyqtSignal(str)
     input_changed = pyqtSignal(str)
     auto_apply_changed = pyqtSignal(bool)
+    analysis_changed = pyqtSignal(bool)
+    memory_requested = pyqtSignal()
     reasoning_changed = pyqtSignal(str)
     change_apply_requested = pyqtSignal(str)
     change_reject_requested = pyqtSignal(str)
@@ -158,11 +161,26 @@ class AssistantPanel(QWidget):
         attachment = QHBoxLayout()
         self.card_label = QLabel()
         self.card_label.setWordWrap(True)
+        self.card_label.setTextFormat(Qt.PlainText)
         self.card_label.setStyleSheet("color:#647994;padding:3px;")
         attachment.addWidget(self.card_label, 1)
         self.attachment_button = QToolButton()
         self.attachment_button.clicked.connect(lambda: self.attachment_changed.emit(not self._attached))
         attachment.addWidget(self.attachment_button)
+        self.memory = QToolButton()
+        self.memory.setText("记忆")
+        self.memory.setToolTip("查看或编辑这张卡已确认的规则")
+        self.memory.clicked.connect(self.memory_requested.emit)
+        attachment.addWidget(self.memory)
+        self.analysis = QToolButton()
+        self.analysis.setText("仅分析")
+        self.analysis.setCheckable(True)
+        self.analysis.setCursor(Qt.PointingHandCursor)
+        self.analysis.setToolTip("仅读取和分析。禁止修改、切换卡片、执行脚本、写入缺口日志、删除和导出。对话照常保存。")
+        self.analysis.setStyleSheet("QToolButton{border:1px solid #b6cbdb;border-radius:6px;padding:4px 8px;color:#44617b;}"
+                                    "QToolButton:checked{background:#e1f5ef;border-color:#56a18a;color:#17614d;}")
+        self.analysis.toggled.connect(self._analysis_toggled)
+        attachment.addWidget(self.analysis)
         root.addLayout(attachment)
         box = QFrame()
         box.setObjectName("ai_input_box")
@@ -179,6 +197,7 @@ class AssistantPanel(QWidget):
         self.input.submitted.connect(self._primary_action)
         box_layout.addWidget(self.input)
         bar = QHBoxLayout()
+        bar.setSpacing(3)
         self.auto_apply = QToolButton()
         self.auto_apply.setCheckable(True)
         self.auto_apply.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
@@ -205,6 +224,12 @@ class AssistantPanel(QWidget):
         self.shortcut_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.shortcut_label.setStyleSheet("color:#a0aabd;font-size:10px;")
         bar.addWidget(self.shortcut_label, 1)
+        self.pause = QToolButton()
+        self.pause.setText("暂停")
+        self.pause.setToolTip("当前步骤完成后暂停。继续时不重复执行已完成的工具。")
+        self.pause.clicked.connect(self.pause_requested.emit)
+        self.pause.hide()
+        bar.addWidget(self.pause)
         self.send_button = QPushButton("发送")
         self.send_button.setCursor(Qt.PointingHandCursor)
         self.send_button.setStyleSheet("QPushButton{background:#4d76c9;color:white;border:0;border-radius:8px;padding:7px 13px;}"
@@ -220,6 +245,16 @@ class AssistantPanel(QWidget):
         self.usage_button = self.footer.tokens
         root.addWidget(self.footer)
         self.context_data = (0, {}, {}, False)
+
+    def _analysis_toggled(self, enabled):
+        if enabled:
+            self.auto_apply.setChecked(False)
+        self.auto_apply.setEnabled(not self._busy and not enabled)
+        self.chat.analysis_only = enabled
+        for row in self.chat.rows.values():
+            if row.changes is not None:
+                row.changes.set_busy(self._busy or enabled)
+        self.analysis_changed.emit(enabled)
 
     def _auto_apply_toggled(self, enabled):
         self.auto_apply.setText("自动应用中" if enabled else "自动应用")
@@ -264,8 +299,10 @@ class AssistantPanel(QWidget):
             self.chat.reset()
         self._record = record
         self.show_history(record)
-        with QSignalBlocker(self.auto_apply):
-            self.auto_apply.setChecked(record.get("auto_apply", False) is True)
+        with QSignalBlocker(self.analysis), QSignalBlocker(self.auto_apply):
+            self.analysis.setChecked(record.get("analysis_only") is True)
+            self.auto_apply.setEnabled(not self._busy and not self.analysis.isChecked())
+            self.auto_apply.setChecked(not self.analysis.isChecked() and record.get("auto_apply") is True)
             self.auto_apply.setText("自动应用中" if self.auto_apply.isChecked() else "自动应用")
         menu = self.history_menu
         menu.clear()
@@ -281,11 +318,12 @@ class AssistantPanel(QWidget):
 
     def set_attachment(self, name, mode, enabled):
         self._attached = enabled
-        self.card_label.setText("附带：%s（%s）" % (name, mode) if enabled else "不附带卡片资料")
+        self.card_label.setText("附带：%s（%s）" % (name, mode) if enabled else "不自动附带卡片")
         self.attachment_button.setText("×" if enabled else "+ 附带当前卡")
-        self.attachment_button.setToolTip("本次会话不再自动附带卡片" if enabled else "附带当前选中的卡片")
+        self.attachment_button.setToolTip("取消自动附带，保留历史和明确指定的读卡操作" if enabled else "附带当前选中的卡片")
 
     def show_history(self, record):
+        self.chat.analysis_only = record.get("analysis_only") is True
         messages = record.get("messages", [])
         self.stack.setCurrentWidget(self.chat if messages else self.welcome)
         self.chat.number_style, self.chat.busy = self.number_style, self._busy
@@ -317,14 +355,20 @@ class AssistantPanel(QWidget):
     def set_busy(self, busy, has_card=True):
         self._busy = busy
         self.chat.busy = busy
+        self.pause.setVisible(busy)
+        self.pause.setEnabled(busy)
+        self.reasoning.setVisible(not busy)
         self.send_button.setEnabled(busy or has_card)
         self.send_button.setText("停止" if busy else "发送")
         self.settings_button.setEnabled(not busy)
         self.service_button.setEnabled(not busy)
         self.new_button.setEnabled(True)
         self.history_button.setEnabled(True)
-        self.auto_apply.setEnabled(not busy and has_card)
+        self.memory.setEnabled(not busy and has_card)
+        self.analysis.setEnabled(not busy)
+        self.attachment_button.setEnabled(not busy)
+        self.auto_apply.setEnabled(not busy and has_card and not self.analysis.isChecked())
         for row in self.chat.rows.values():
             row.retry_button.setEnabled(not busy)
             if row.changes is not None:
-                row.changes.set_busy(busy)
+                row.changes.set_busy(busy or self.chat.analysis_only)

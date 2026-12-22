@@ -10,7 +10,7 @@ from PyQt5.QtWidgets import QDialog, QMessageBox
 from . import card_context, history, settings
 from .file_jobs import FileJobs
 from .session_controller import Sessions
-from .request_context import prepare
+from .request_context import analysis_requested, capabilities, prepare
 from .context_meter import ContextMeter
 from .model_catalog import ModelCatalog
 from .change_coordinator import ChangeCoordinator
@@ -29,7 +29,6 @@ def _load_resources():
     system = Path(__file__).with_name("system_prompt.md").read_text(encoding="utf-8")
     from .block_reference import reference
     system += "\n\n" + reference()
-    system += "\n\n" + Path(__file__).with_name("test_guide.md").read_text(encoding="utf-8")
     return data, notice, system
 
 
@@ -41,7 +40,6 @@ class AssistantController(QObject):
         from .risky_actions import RiskyController
         from .sandbox_controller import SandboxController
         self.tests = SandboxController(self)
-        self.risky = RiskyController(self)
         self.risky = RiskyController(self)
         self.continuation = Continuation(self)
         self.changes = ChangeCoordinator(self)
@@ -83,12 +81,16 @@ class AssistantController(QObject):
         self.meter = ContextMeter(self)
         panel.send_requested.connect(self.send)
         panel.stop_requested.connect(self.cancel)
+        panel.pause_requested.connect(self.pause)
         panel.settings_requested.connect(self.open_settings)
         panel.input_changed.connect(self._input_changed)
         panel.new_requested.connect(self.new_conversation)
         panel.restore_requested.connect(self.restore_conversation)
         panel.retry_requested.connect(self.retry)
         panel.auto_apply_changed.connect(self._auto_apply_changed)
+        panel.analysis_changed.connect(self._analysis_changed)
+        from . import card_memory
+        panel.memory_requested.connect(lambda: card_memory.edit(self))
         panel.reasoning_changed.connect(self._reasoning_changed)
         panel.tests_requested.connect(self.tests.show_results)
         app.installEventFilter(self)
@@ -137,6 +139,15 @@ class AssistantController(QObject):
         if config is not None:
             config["reasoning_level"] = level
             self.files.submit(settings.save_settings, copy.deepcopy(self.data))
+
+    def _analysis_changed(self, enabled):
+        if self.record is not None:
+            self.record["analysis_only"] = enabled
+            if enabled:
+                self.record["auto_apply"] = False
+            self._schedule_save()
+            self._update_context()
+            self.panel.status.setText("仅分析已开启，不能修改卡片或执行操作。" if enabled else "将先生成候选，等待你确认。")
 
     def _auto_apply_changed(self, enabled):
         if self.record is not None:
@@ -194,7 +205,7 @@ class AssistantController(QObject):
         self.files.submit(settings.save_settings, copy.deepcopy(self.data))
         return True
 
-    def send(self, retry_text=None):
+    def send(self, retry_text=None, retry_user=None):
         if self.record is None or not self.loaded or self.worker is not None or self.closing:
             return
         text = retry_text if retry_text is not None else self.panel.input.toPlainText().strip()
@@ -212,14 +223,29 @@ class AssistantController(QObject):
         if not self._consent(config):
             return
         record = self.record
+        mode = card_context.active_mode(self.app)
+        owner = self.tab if record.get("attached", True) else None
+        if retry_user is not None:
+            if "card_uid" not in retry_user:
+                self.panel.status.setText("这条旧消息没有记录原卡，无法安全重试。请先选卡再发送要求。")
+                return
+            uid = retry_user.get("card_uid")
+            try:
+                owner = self.operations._find(uid)[2] if uid else None
+            except ValueError:
+                self.panel.status.setText("原请求的卡片已不存在，未重试。")
+                return
+            if owner is not None and owner is not self.tab and mode["id"] in ("fc", "back", "past"):
+                self.panel.status.setText("请先切回原卡，避免修改其他编辑器状态。")
+                return
+        readonly = bool(record.get("analysis_only") or (retry_user or {}).get("analysis_only") or analysis_requested(text))
+        auto = bool(record.get("auto_apply")) and retry_user is None and not readonly
         self.continuation.abandon(record)
         system = self.system
-        mode = card_context.active_mode(self.app)
         user = history.append_message(record, "user", text)
         self.answer = history.append_message(record, "assistant", "", "streaming")
         try:
-            owner = self.tab if record.get("attached", True) else None
-            self.operations.changes.begin(owner, self.answer, mode["id"], record.get("auto_apply", False))
+            plan = self.operations.changes.begin(owner, self.answer, mode["id"], auto, readonly=readonly, record=record)
         except (ValueError, KeyError) as error:
             self.answer.update(status="failed", note=str(error))
             self.panel.show_session(self.tab, record)
@@ -227,14 +253,16 @@ class AssistantController(QObject):
             self._schedule_save()
             return
         for entry in (user, self.answer):
-            entry.update(mode=mode["id"], mode_label=mode["label"], card_label=(owner or {}).get("title", ""), card_uid=(owner or {}).get("_card_uid", ""))
+            entry.update(mode=mode["id"], mode_label=mode["label"], analysis_only=readonly, card_label=(owner or {}).get("title", ""), card_uid=(owner or {}).get("_card_uid", ""))
         self.answer["service"] = {k: config[k] for k in ("preset", "protocol", "model")}
         if retry_text is None:
             record["input"] = ""
         self.panel.show_session(self.tab, record)
         self._show_location()
-        attachment = card_context.snapshot(self.app) if owner is not None else None
-        system, messages, self.request_tools = prepare(record, config, system, self.operations.tools(), user, attachment)
+        from .drafts import describe
+        attachment = describe(plan, card_context.snapshot(self.app, owner) if owner is not None else None)
+        system, tools = capabilities(self.meter.config(config, record), system, self.operations.tools(readonly=readonly))
+        system, messages, self.request_tools = prepare(record, config, system, tools, user, attachment)
         self.target = record
         if record.get("title") == "新对话":
             record["title"] = text[:28]
@@ -262,14 +290,19 @@ class AssistantController(QObject):
         worker.cancelled.connect(self._cancelled)
         worker.operation_requested.connect(self._operation)
         worker.transcript_received.connect(self._transcript)
+        worker.checkpoint_received.connect(self.continuation.remember)
         worker.request_received.connect(self.meter.request)
         worker.compression_received.connect(self.meter.compressed)
         worker.reasoning_received.connect(self._reasoning)
         worker.finished.connect(self._finished)
         self.panel.set_busy(True, True)
+        self.panel.pause.setVisible(not probe and not config.get("compress_only"))
         if probe:
             self.dialog.set_testing(True, "正在检查连接及工具调用能力……")
         else:
+            from .task_progress import progress
+            progress(self.answer, "继续任务" if resume else "分析要求", "仅分析" if self.answer.get("analysis_only") else "")
+            self._render()
             self.panel.status.setText("正在生成……")
             if resume is None:
                 self.answer["events"] = ["开始流式对话：%s" % config["model"]]
@@ -285,6 +318,13 @@ class AssistantController(QObject):
                     self._finished()
                     return
                 worker.start()
+            if not config.get("compress_only"):
+                from .drafts import checkpoint
+                plan = self.operations.changes.current
+                draft = checkpoint(plan) if plan else None
+                if draft is not None:
+                    self.answer.update(draft=draft, checkpoint=self.continuation.savepoint(
+                        resume or {"result": None, "guard": {}, "outputs": []}))
             self.sessions.store.save(self.target, callback=persisted)
 
     def _text(self, text):
@@ -340,8 +380,21 @@ class AssistantController(QObject):
                 result = {"ok": False, "error": "请求已停止、超时或原目标已不存在，操作未执行。"}
             else:
                 call = request["call"]
+                self.answer.pop("checkpoint", None)
+                from .task_progress import progress, stage
                 self.answer["tool_steps"] = self.answer.get("tool_steps", 0) + 1
-                result = request.get("error_result") or self.operations.execute(call["name"], call["arguments"])
+                progress(self.answer, stage(call["name"]), f'第 {self.answer["tool_steps"]} 次工具调用')
+                self._render()
+                result = request.get("error_result")
+                if result is None:
+                    if not any(t["name"] == call["name"] for t in self.request_tools):
+                        result = {"ok": False, "error": "当前任务未开放这项操作。", "error_code": "not_available"}
+                    elif call["name"] == "get_lua_reference":
+                        self._reference_lookup(worker, request)
+                        deferred = True
+                        return
+                    else:
+                        result = self.operations.execute(call["name"], call["arguments"])
                 result = self.tests.resolve(request, result)
                 if result is not None:
                     result = self.risky.resolve(request, result)
@@ -355,13 +408,31 @@ class AssistantController(QObject):
             if not deferred:
                 request["ready"].set()
 
+    def _reference_lookup(self, worker, request):
+        from .operations import validated_call
+        call = request["call"]
+        operation = self.operations.entries[call["name"]]
+
+        def completed(result, error):
+            try:
+                if worker is self.worker and not worker.cancel_flag.is_set() and self._target_exists():
+                    self._operation_done(request, result or {"ok": False, "error": error or "未能读取脚本资料。"})
+            finally:
+                request["ready"].set()
+
+        self.files.submit(validated_call, operation, call["arguments"], callback=completed)
+
     def _operation_done(self, request, result):
         call = request["call"]
         if self.answer is not None and self._target_exists():
+            from .task_progress import tool_outcome
+            tool_outcome(self.answer, call["name"], result)
             detail = "%s(%s) · %s" % (call["name"], call["arguments"], "完成" if result["ok"] else result["error"])
             if result.get("risk") == "modify":
                 data = result["data"]
                 detail = "%s · %s\n%s" % (call["name"], "已自动应用，可撤销" if data.get("status") == "applied" else "候选待应用", data.get("note", ""))
+                if data.get("debug"):
+                    detail += "\n" + data["debug"]
                 if data.get("affected_modes"):
                     detail += "\n会同时影响的模式：" + "、".join(data["affected_modes"])
             self.answer.setdefault("events", []).append(detail)
@@ -373,6 +444,7 @@ class AssistantController(QObject):
         if self.answer is None or not self._target_exists():
             return
         self.answer["status"] = status
+        self.answer.pop("checkpoint", None)
         for part in self.answer.get("reasoning_parts", []):
             part["active"] = False
         self.answer["note"] = note or self.answer.get("note", "")
@@ -421,12 +493,20 @@ class AssistantController(QObject):
         if self.worker.probe:
             self._status(message)
         else:
-            self._finish_answer("failed", message)
+            if self.answer and self.answer.get("tool_steps") and self.answer.get("checkpoint"):
+                self.answer["continuation"] = self.answer["checkpoint"]
+                self._finish_answer("paused", message + " 已保存完成的步骤，可继续。")
+            else:
+                self._finish_answer("failed", message)
             self.panel.status.setText(message)
 
     def _cancelled(self):
         self._status("请求已停止。")
         if self.answer is not None:
+            if self.closing and self.answer.get("checkpoint") and self.answer.get("draft"):
+                self.answer["continuation"] = self.answer["checkpoint"]
+                self._finish_answer("paused", "上次关闭时已保存进度，继续前会核对原卡和已完成的步骤。")
+                return
             report = self.answer.get("changes") or {}
             note = "请求已停止，保留已收到的部分回复。"
             if report.get("rows"):
@@ -468,6 +548,12 @@ class AssistantController(QObject):
 
     def retry(self, uid):
         self.continuation.retry(uid)
+
+    def pause(self):
+        if self.worker is not None and not self.worker.probe:
+            self.worker.pause_flag.set()
+            self.panel.pause.setEnabled(False)
+            self.panel.status.setText("当前步骤完成后暂停。")
 
     def cancel(self):
         self.tests.cancel()

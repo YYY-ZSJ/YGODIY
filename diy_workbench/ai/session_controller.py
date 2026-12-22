@@ -2,12 +2,13 @@
 
 from PyQt5.QtCore import QObject
 
+from app_version import VERSION
 from . import card_context
 from .session_store import SessionStore
 from .session_view import SessionDialog
 from .settings import settings_path
 
-LEGACY_PREFIX_NOTICE = "已保留旧会话前缀；新建对话可使用新版积木目录和意图式测试工具。"
+LEGACY_PREFIX_NOTICE = "下次发送将自动使用新版积木和工具，保留原对话与测试记录。"
 
 
 class Sessions(QObject):
@@ -26,7 +27,7 @@ class Sessions(QObject):
         manager = getattr(self.controller.app, "card_tab_manager", None)
         sources = []
         if manager:
-            from language_switch import _card_uid
+            from editors.card_ids import _card_uid
             for pack in manager.packs:
                 for tab in pack["tabs"]:
                     legacy = (tab.get("diy") or {}).get("ai")
@@ -46,7 +47,7 @@ class Sessions(QObject):
         self.panel.set_busy(ctl.worker is not None, True)
         if ctl.worker is None and ctl.loaded and not ctl._configuration_note():
             prefix = record.get("prefix")
-            if prefix and ("YGODIY_BLOCK_REFERENCE_V2" not in prefix.get("system", "") or "YGODIY_INTENT_TEST_V1" not in prefix.get("system", "")):
+            if prefix and prefix.get("version") != VERSION:
                 self.panel.status.setText(LEGACY_PREFIX_NOTICE)
             elif self.panel.status.text() == LEGACY_PREFIX_NOTICE:
                 self.panel.status.clear()

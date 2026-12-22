@@ -6,6 +6,16 @@ YGODIY 里卡种、种族、召唤方式等存的是下拉框的序号，这里�
 
 import base64
 import os
+import re
+
+from runtime_paths import artwork_path
+
+# 卡面中会写入对局资料的字段。沙盒快照和过期判断共用这一份。
+DUEL_FIELDS = ("name", "cardpass", "card_type", "effect_text", "call_way", "extra1", "extra2", "level", "rank",
+               "race", "attribute", "ATK", "DEF", "lb_text", "lb_level", "link_status", "mt_type", "cdb_original")
+DUEL_DIY_FIELDS = ("blocks", "effect", "script", "design_text", "setcodes", "alias", "alias_mode", "cdb_original")
+_MONSTER_STATS = ("level", "attribute", "race", "atk", "def")
+STAT_PATTERN = r"[0-9]+|\?"
 
 # ---------------------------------------------------------------- ygopro 常量
 
@@ -52,6 +62,15 @@ class CardDataError(ValueError):
     pass
 
 
+def thin_card(tab):
+    """对局与情景版本校验共用的最小卡片快照。"""
+    data = tab.get("data") or {}
+    diy = tab.get("diy") or {}
+    return {"_card_uid": tab.get("_card_uid"),
+            "data": {k: data[k] for k in DUEL_FIELDS if k in data},
+            "diy": {k: diy[k] for k in DUEL_DIY_FIELDS if k in diy}}
+
+
 def _pick(options, index, what):
     try:
         return options[int(index)]
@@ -63,20 +82,46 @@ def _stat(text, what):
     text = str(text or "").strip()
     if text in ("", "-"):
         return 0
-    if text in ("?", "？"):
-        return -2
-    try:
-        return int(text)
-    except ValueError:
+    text = text.replace("？", "?")
+    if not re.fullmatch(STAT_PATTERN, text):
         raise CardDataError("%s「%s」不是数字或 ?" % (what, text))
+    return -2 if text == "?" else int(text)
 
 
-def from_ygodiy(data, has_effects=False):
+def from_ygodiy(data, has_effects=False, *, original=None, extra_type=0):
     """把一张卡的 YGODIY 数据翻译成 cdb 字段。返回 (record, 提示列表)。
 
     has_effects：这张卡挂了 Effect Model 并且有效果。融合 / 同调 / 超量 / 连接 / 仪式怪兽在编辑器里不区分
     「有没有效果」，由它决定要不要加 TYPE_EFFECT。
     """
+    rec, notes = _card_fields(data, has_effects)
+    rec["type"] |= extra_type
+    # 卡面导入的原始数值随卡面保存。旧工程和扩展包的原值在工作台清单中。
+    original = data.get("cdb_original") or original
+    if original:
+        if not isinstance(original, dict):
+            raise CardDataError("原始数据库字段格式错误")
+        rec["name"] = original_value(original, "name", rec["name"])
+        source_type = original_value(original, "type", rec["type"])
+        if "type" not in original or rec["type"] == original["type"][0]:
+            rec["type"] = source_type
+            for key in _MONSTER_STATS:
+                rec[key] = original_value(original, key, rec[key])
+    return rec, notes
+
+
+def original_value(original, key, current):
+    """仅恢复仍等于导入时显示值的字段，保留用户之后改过的值。"""
+    if key not in original:
+        return current
+    pair = original[key]
+    expected = str if key in ("name", "cdb_desc") else int
+    if not isinstance(pair, (list, tuple)) or len(pair) != 2 or any(type(v) is not expected for v in pair):
+        raise CardDataError(f"原始数据库字段 {key} 格式错误")
+    return pair[1] if current == pair[0] else current
+
+
+def _card_fields(data, has_effects):
     notes = []
     kind = _pick(CARD_TYPES, data.get("card_type", 0), "卡种")
     rec = {"name": (data.get("name") or "").strip(), "alias": 0, "setcodes": [], "atk": 0, "def": 0,
@@ -99,11 +144,11 @@ def from_ygodiy(data, has_effects=False):
         typ |= TYPE_EFFECT
     if typ & TYPE_EFFECT and typ & TYPE_NORMAL and call_way != "通常":
         typ &= ~TYPE_NORMAL
-    if call_way == "通常" and (typ & ~(TYPE_MONSTER | TYPE_NORMAL | TYPE_PENDULUM)):
-        # 「通常 / 调整」之类不存在；带调整、反转等能力的怪兽一定是效果怪兽
+    if call_way == "通常" and (typ & ~(TYPE_MONSTER | TYPE_NORMAL | TYPE_PENDULUM | TYPE_TUNER)):
+        # 通常怪兽可以同时是调整或灵摆怪兽。
         typ = (typ & ~TYPE_NORMAL) | TYPE_EFFECT
         notes.append("召唤方式是「通常」但附加栏带了能力，按效果怪兽导出")
-    if call_way == "通常" and has_effects:
+    if call_way == "通常" and has_effects and not typ & TYPE_EFFECT:
         typ = (typ & ~TYPE_NORMAL) | TYPE_EFFECT
         notes.append("召唤方式是「通常」但挂了效果，按效果怪兽导出")
     rec["type"] = typ
@@ -139,6 +184,14 @@ def _stat_text(value):
     return "?" if value == -2 else str(value)
 
 
+def monster_options(typ):
+    order = ("连接", "超量", "同调", "融合", "仪式", "衍生物")
+    call_way = next((name for name in order if typ & CALL_WAY_BITS[name] == CALL_WAY_BITS[name]),
+                            "效果" if typ & TYPE_EFFECT else "通常")
+    extras = [name for name in ("灵摆", "调整", "二重", "灵魂", "反转", "特殊召唤", "同盟", "卡通") if typ & EXTRA_BITS[name]]
+    return call_way, extras[0] if extras else "", extras[1] if len(extras) > 1 else ""
+
+
 def to_ygodiy(rec):
     """cdb 记录 → 编辑器的卡片数据（from_ygodiy 的反方向），用于导入扩展包。"""
     typ = rec["type"]
@@ -151,12 +204,9 @@ def to_ygodiy(rec):
         data["mt_type"] = next((MT_TYPES.index(name) for name, bit in MT_TYPE_BITS.items() if bit and typ & bit), 0)
         return data
     data["card_type"] = 0
-    order = ("连接", "超量", "同调", "融合", "仪式", "衍生物")
-    data["call_way"] = next((CALL_WAYS.index(name) for name in order if typ & CALL_WAY_BITS[name] == CALL_WAY_BITS[name]),
-                            CALL_WAYS.index("效果" if typ & TYPE_EFFECT else "通常"))
-    extras = [name for name in ("灵摆", "调整", "二重", "灵魂", "反转", "特殊召唤", "同盟", "卡通") if typ & EXTRA_BITS[name]]
-    data["extra1"] = EXTRAS.index(extras[0]) if extras else 0
-    data["extra2"] = EXTRAS.index(extras[1]) if len(extras) > 1 else 0
+    way, first, second = monster_options(typ)
+    data["call_way"] = CALL_WAYS.index(way)
+    data["extra1"], data["extra2"] = EXTRAS.index(first), EXTRAS.index(second)
     data["attribute"] = next((name for name, bit in ATTRIBUTE_BITS.items() if rec["attribute"] & bit), "")
     data["race"] = RACE_BITS.index(rec["race"]) if rec["race"] in RACE_BITS else 0
     data["ATK"] = _stat_text(rec["atk"])
@@ -225,25 +275,31 @@ def ygopro_desc(rec, desc, pdesc):
 
 
 def card_image_bytes(data, assets_dir=None):
-    """卡图原画（PNG 字节）：「导出数据」的 JSON 里是 base64 的 image；标签页里是 _image_ref 指向资源文件。"""
+    """优先读卡面中保存的原画，再找标签页资源或离线搜索引用。"""
     if data.get("image"):
         return base64.b64decode(data["image"])
     ref = data.get("_image_ref")
+    path = None
     if ref and assets_dir:
         path = os.path.join(assets_dir, ref + ".img")
-        if os.path.exists(path):
-            with open(path, "rb") as f:
-                return f.read()
+    elif data.get("_search_card_id"):
+        path = artwork_path(data["_search_card_id"])
+    if path and os.path.isfile(path):
+        with open(path, "rb") as f:
+            return f.read()
     return None
 
 
 def original_cdb_fields(source, data, has_effects):
     """只记录编辑器无法无损表达的数据库值，如左右不同的灵摆刻度、扩展类型位和换行。"""
-    rendered, _ = from_ygodiy(data, has_effects=has_effects)
-    rendered["cdb_desc"] = ygopro_desc(rendered, rendered["desc"], rendered.get("pdesc", ""))
-    overrides = {}
-    for key in ("name", "type", "level", "attribute", "race", "atk", "def", "cdb_desc"):
-        original = source["desc" if key == "cdb_desc" else key]
-        if rendered[key] != original:
-            overrides[key] = [rendered[key], original]
+    rendered, _ = _card_fields(data, has_effects)
+    overrides = {key: [rendered[key], source[key]] for key in ("name", "type", *_MONSTER_STATS)
+                 if key in source and rendered[key] != source[key]}
+    # 部分永续陷阱、魔法也有攻守。只有卡种仍与导入时一致才带回这些隐藏数值。
+    if any(key in overrides for key in _MONSTER_STATS):
+        overrides["type"] = [rendered["type"], source["type"]]
+    if "desc" in source:
+        text = ygopro_desc(rendered, rendered["desc"], rendered.get("pdesc", ""))
+        if text != source["desc"]:
+            overrides["cdb_desc"] = [text, source["desc"]]
     return overrides

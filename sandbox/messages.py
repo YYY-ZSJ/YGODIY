@@ -97,6 +97,10 @@ def parse_one(r):
     if name in FIXED:
         if name == "chained" or name == "chain_solved":
             m["chain"] = r.u8()
+        elif name in ("add_counter", "remove_counter"):
+            m["counter"] = r.u16()
+            m["controller"], m["location"], m["sequence"] = r.take("BBB")
+            m["count"] = r.u16()
         elif name == "rock_paper_scissors":
             m["player"] = r.u8()
         else:

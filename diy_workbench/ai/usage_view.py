@@ -2,14 +2,15 @@
 
 from PyQt5.QtCore import QAbstractTableModel, QModelIndex, Qt, pyqtSignal
 from PyQt5.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
-                             QHeaderView, QPushButton, QTableView, QVBoxLayout)
+                             QAbstractItemView, QHeaderView, QPushButton, QTableView, QTableWidget, QTableWidgetItem,
+                             QTabWidget, QVBoxLayout)
 
 from .appearance import apply_control_fonts, apply_font
 from .usage import hit_rate, money, number, token_value, tooltip
 
 
 class RequestTable(QAbstractTableModel):
-    HEADERS = ("请求", "模型", "命中率", "未缓存输入", "缓存读取", "缓存写入", "输出", "约计费用")
+    HEADERS = ("请求", "模型", "命中率", "未缓存输入", "缓存读取", "缓存写入", "输出", "约计费用", "阶段")
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -42,9 +43,9 @@ class RequestTable(QAbstractTableModel):
         cost = request.get("cost") or {}
         costs = {cost["currency"]: cost["total"]} if cost.get("known") else {}
         values = [str(index.row() + 1) + (" · 压缩" if request.get("purpose") == "compression" else ""),
-                  request.get("model", ""), hit_rate(usage)]
+                  request.get("actual_model") or request.get("model", ""), hit_rate(usage)]
         values += [number(usage.get(key), self.style) for key in ("uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")]
-        values.append(money(costs))
+        values.extend((money(costs), request.get("stage", "未分类")))
         return values[index.column()]
 
     def update(self, requests, style):
@@ -61,7 +62,7 @@ class UsageDialog(QDialog):
         apply_font(self)
         self.record, self.style = record, style
         self.setWindowTitle("词元用量")
-        self.resize(740, 510)
+        self.resize(890, 580)
         root = QVBoxLayout(self)
         heading = QHBoxLayout()
         heading.addWidget(QLabel("词元用量"))
@@ -74,16 +75,16 @@ class UsageDialog(QDialog):
         root.addLayout(heading)
         form = self.form = QFormLayout()
         self.values = {}
-        for key, label in (("hit", "缓存命中率"), ("uncached_input_tokens", "未缓存输入"),
+        for key, label in (("input_tokens", "输入"), ("hit", "缓存命中率"), ("uncached_input_tokens", "未缓存输入"),
                            ("cache_read_tokens", "缓存读取"), ("cache_write_tokens", "缓存写入"),
                            ("output_tokens", "输出"), ("reasoning_tokens", "其中思考"), ("cost", "约计费用")):
             value = self.values[key] = QLabel()
             form.addRow(label, value)
         root.addLayout(form)
-        self.notice = QLabel("费用按每次请求当时的单价分档相加；实际扣费以服务商账单为准。")
+        self.notice = QLabel("词元来自服务商返回的用量，按实际返回的模型及本次请求调用的工具归类。混合阶段合并计一次。费用按所选服务的单价估算，实际扣费以账单为准。")
         self.notice.setWordWrap(True)
         root.addWidget(self.notice)
-        root.addWidget(QLabel("逐次请求（包括工具往返和压缩）"))
+        self.tabs = QTabWidget()
         self.table = QTableView()
         self.model = RequestTable(self.table)
         self.table.setModel(self.model)
@@ -95,7 +96,18 @@ class UsageDialog(QDialog):
         self.table.setColumnWidth(1, 110)
         self.table.setColumnWidth(7, 135)
         self.table.verticalHeader().hide()
-        root.addWidget(self.table, 1)
+        self.tabs.addTab(self.table, "逐次请求")
+        self.groups = QTableWidget(0, 6)
+        self.groups.setHorizontalHeaderLabels(["模型", "阶段", "请求", "输入", "输出", "约计费用"])
+        self.groups.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.groups.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.groups.verticalHeader().hide()
+        self.groups.horizontalHeader().setStretchLastSection(True)
+        self.groups.setColumnWidth(0, 175)
+        self.groups.setColumnWidth(1, 165)
+        self.groups.setColumnWidth(2, 62)
+        self.tabs.addTab(self.groups, "按模型及阶段汇总")
+        root.addWidget(self.tabs, 1)
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.button(QDialogButtonBox.Close).setText("关闭")
         buttons.rejected.connect(self.reject)
@@ -114,11 +126,12 @@ class UsageDialog(QDialog):
         self.total.setToolTip(tooltip(usage, self.style))
         self.format_button.setText("切换为万" if self.style == "grouped" else "每4位分组")
         self.values["hit"].setText(hit_rate(usage))
-        for key in ("uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"):
+        for key in ("input_tokens", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"):
             value = token_value(usage, key)
-            suffix = "（已知部分）" if usage.get("cache_unknown_calls") and key != "output_tokens" else ""
-            self.values[key].setText(number(value, self.style) + " 词元" + suffix)
-        self.values["cost"].setText(money(usage.get("costs", {})) + ("（部分未计价）" if usage.get("unpriced_calls") else ""))
+            partial = usage.get("cache_unknown_calls") and key not in ("input_tokens", "output_tokens")
+            suffix = "（已知部分）" if partial else ""
+            self.values[key].setText("未返回" if value is None else number(value, self.style) + " 词元" + suffix)
+        self.values["cost"].setText(money(usage.get("costs", {})) + ("（部分未计价）" if usage.get("unpriced_calls") and usage.get("costs") else ""))
         partial = "已返回部分；" if usage.get("reasoning_reported_calls", 0) < usage.get("calls", 0) else ""
         self.values["reasoning_tokens"].setText(number(usage.get("reasoning_tokens"), self.style) + " 词元（" + partial + "已含在输出中）")
         has_reasoning = bool(usage.get("reasoning_reported_calls"))
@@ -128,4 +141,23 @@ class UsageDialog(QDialog):
         self.values["cache_write_tokens"].setVisible(has_claude)
         self.form.labelForField(self.values["cache_write_tokens"]).setVisible(has_claude)
         self.table.setColumnHidden(5, not has_claude)
-        self.model.update(self.record.get("requests", []), self.style)
+        requests = self.record.get("requests", [])
+        self.model.update(requests, self.style)
+        self._groups(requests)
+
+    def _groups(self, requests):
+        from .task_progress import grouped
+        totals = grouped(requests)
+        self.groups.setRowCount(len(totals))
+        for row, ((model, phase), data) in enumerate(totals.items()):
+            cost = money(data["costs"])
+            if data.get("unpriced_calls") and data["costs"]:
+                cost += "（部分）"
+            values = [model, phase, str(data["calls"])]
+            for key in ("input", "output"):
+                text = number(data[key + "_tokens"], self.style)
+                values.append("≥" + text if data.get(key + "_unknown_calls") else text)
+            for column, value in enumerate([*values, cost]):
+                cell = QTableWidgetItem(value)
+                cell.setToolTip(value + "\n" + tooltip(data, self.style))
+                self.groups.setItem(row, column, cell)

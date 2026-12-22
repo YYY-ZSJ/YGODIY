@@ -60,8 +60,8 @@ def encode_result(call, output, legend_sent):
         compact["tool_result_legend"] = {"affects": "o=OCG,r=RD,m=漫画,d=DIY,p=旧版,f=场地中心,b=卡背",
                                         "scope": "editor=当前编辑器状态，不随卡保存"}
     encoded = stable_json(compact)
-    if len(encoded) > MAX_TOOL_RESULT_CHARS and call["name"] != "get_block_catalog":
-        encoded = stable_json({"ok": output.get("ok"), "truncated": True, "excerpt": encoded[:MAX_TOOL_RESULT_CHARS]})
+    if len(encoded) > MAX_TOOL_RESULT_CHARS:
+        encoded = stable_json({"ok": output.get("ok"), "truncated": True, "note": "结果过长，请分批查询，不要以省略内容推断结果。", "excerpt": encoded[:MAX_TOOL_RESULT_CHARS]})
     return encoded
 
 

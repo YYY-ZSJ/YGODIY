@@ -3,6 +3,8 @@
 import copy
 import re
 
+from ygopack.cardinfo import STAT_PATTERN
+
 from . import card_context as context
 
 SHARED_MODES = ("OCG/TCG", "超速决斗(Rush Duel)", "游戏王漫画卡", "DIY 工作台")
@@ -147,8 +149,10 @@ def validate_patch(app, mode, fields):
             raise ValueError("字段 %s 尚未开放修改，请先查看 describe_fields。" % key)
         try:
             result[key] = validate_value(value, rules[key])
-            if key in ("ATK", "DEF", "max_atk") and not re.fullmatch(r"\d*|\?|∞|-", result[key]):
-                raise ValueError("攻守数值只能是数字、?、∞、- 或空白。")
+            if key in ("ATK", "DEF", "max_atk"):
+                result[key] = result[key].replace("？", "?")
+                if result[key] and not re.fullmatch(STAT_PATTERN, result[key]):
+                    raise ValueError("攻守数值只能是纯数字、单个问号或空白。")
         except ValueError as error:
             raise ValueError("%s：%s" % (key, error)) from None
     return result

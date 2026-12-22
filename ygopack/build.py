@@ -177,10 +177,77 @@ def _media_files(entry, code, label, assets_dir, base, report):
     return result
 
 
+def _apply_effect(rec, entry, model, counter_names, text_source, database_only, report):
+    """将效果文本和提示写入记录。空字符串表示没有脚本，None 表示生成失败。"""
+    from blocks import build as build_blocks, is_blocks
+    from effect_model import build as build_effect
+
+    label = rec["name"]
+    card_script = ""
+    desc, pdesc = rec["desc"] or str(entry.get("design_text") or "").strip(), rec.get("pdesc", "")
+    if model:
+        model = dict(model)
+        old = model.get("card") or {}
+        model["card"] = cardinfo.model_card(rec)
+        if old.get("kind") and old["kind"] != model["card"]["kind"]:
+            report.warn(label, "Effect Model 里写的卡种是 %s，卡片数据是 %s，以卡片数据为准" % (old["kind"], model["card"]["kind"]))
+        model.setdefault("schema", "ygodiy-effect/0.1")
+        try:
+            result = build_blocks(model, counter_names) if is_blocks(model) else build_effect(model)
+        except Exception as ex:   # 生成器不认识的写法：整张卡导不出来，但不影响别的卡
+            report.error(label, "生成脚本失败：%s" % ex)
+            return None
+        for level, where, msg in result["issues"]:
+            (report.error if level == "error" else report.warn)(label, "%s %s" % (where, msg))
+        differs = desc and desc.replace("\r", "").strip() != result["desc"].strip()
+        if text_source == "generated":
+            if differs:
+                report.warn(label, "卡面文本和积木生成的规范文本不同，卡包里用积木生成的")
+            desc, pdesc = result["desc"], result["pdesc"]
+        else:
+            if differs:
+                report.warn(label, "卡面文本和积木生成的规范文本不同，卡包里显示卡面文本，实际效果以脚本为准")
+            desc, pdesc = desc or result["desc"], pdesc or result["pdesc"]
+        card_script = result["lua"]
+        rec["strings"] = merge_strings(result["strings"], entry.get("strings"))
+    elif not database_only and not entry.get("script") and (rec["type"] & cardinfo.TYPE_EFFECT or not rec["type"] & cardinfo.TYPE_MONSTER):
+        report.warn(label, "没有 Effect Model：这张卡在对局里没有效果")
+    if entry.get("script"):             # 手写脚本优先于积木生成的
+        from blocks.lua_guard import problems
+        for text in (() if database_only else problems(entry["script"])):
+            report.error(label, "手写脚本：" + text)
+        card_script = entry["script"]
+        rec["strings"] = merge_strings(rec.get("strings") or [], entry.get("strings"))
+    for n in (() if database_only else stringids_used(card_script)):
+        if n >= 16:
+            report.error(label, "aux.Stringid(id,%d) 超出范围，请在脚本中改用 0～15。" % n)
+        elif n >= len(rec["strings"]) or not rec["strings"][n]:
+            report.error(label, "aux.Stringid(id,%d) 缺少提示文字 str%d。打开「效果 → 卡片数据」，填写 str%d。"
+                         % (n, n + 1, n + 1))
+    rec["cdb_desc"] = cardinfo.ygopro_desc(rec, desc, pdesc)
+    return card_script
+
+
+def _check_token_refs(records, token_refs, official_refs, report):
+    token_codes = {r["code"] for r in records if r["type"] & cardinfo.TYPE_TOKEN}
+    for label, ref in token_refs:
+        if ref not in token_codes:
+            report.error(label, "卡号 %s 所引用的衍生物不在本次导出的卡包中。" % ref)
+    if official_refs:
+        from .mdpro3 import official_tokens
+        official = official_tokens()
+        exported = {r["code"] for r in records}
+        for label, ref in official_refs:
+            if ref in exported or (official and ref not in official):
+                report.error(label, f"卡号 {ref} 不是可引用的 MDPro3 内置衍生物，或与本包卡片重号。")
+            elif not official:
+                report.warn(label, f"本机未找到 MDPro3 衍生物库，目标客户端须有内置衍生物 {ref}。")
+
+
 def build_manifest(manifest, base, out_dir, assets_dir=None, known_codes=None, database_path=None):
     """同 build，但清单是内存里的 dict（制卡器的 DIY 工作台用）。base 是清单里相对路径的起点。"""
-    from blocks import build as build_blocks, is_blocks, type_bits     # v0.3 积木树（工作台存的）
-    from effect_model import build as build_effect
+    from blocks import type_bits
+
     report = Report()
     name = manifest.get("name") or "DIY"
     try:
@@ -200,12 +267,14 @@ def build_manifest(manifest, base, out_dir, assets_dir=None, known_codes=None, d
             if entry.get("effect"):
                 model, _ = _load_json(entry["effect"], base)
             has_effects = bool(model and model.get("effects")) or bool(entry.get("script"))
-            rec, notes = cardinfo.from_ygodiy(data, has_effects=has_effects)
+            original = data.get("cdb_original") or entry.get("cdb_original") or {}
+            rec, notes = cardinfo.from_ygodiy(data, has_effects=has_effects, original=original, extra_type=type_bits(model))
         except (cardinfo.CardDataError, OSError, ValueError, KeyError) as ex:
             report.error(label, str(ex))
             continue
         label = rec["name"]
-        card_script = ""
+        for message in entry.get("convert_notes", []):
+            report.warn(label, "旧版效果复核：" + message)
         for n in notes:
             report.warn(label, n)
         code = entry.get("code") or str(data.get("cardpass") or "").strip()
@@ -214,7 +283,6 @@ def build_manifest(manifest, base, out_dir, assets_dir=None, known_codes=None, d
             continue
         rec["code"] = code = int(code)
         rec["ot"] = int(entry.get("ot", ot))
-        rec["type"] |= type_bits(model)       # 积木的「不能通常召唤」写进 cdb 的 type
         if database_path and code > 0xffffffff:
             report.error(label, "卡号超出 32 位无符号整数范围")
         elif not database_path and code > STRINGID_LIMIT:
@@ -231,49 +299,17 @@ def build_manifest(manifest, base, out_dir, assets_dir=None, known_codes=None, d
         for sc in rec["setcodes"]:
             if not database_path and "0x%x" % sc not in setnames and "0x%x" % (sc & 0xfff) not in setnames:
                 report.warn(label, "字段 0x%x 没有在 setnames 里起名字。自制字段请在「卡包」登记名称；官方已有名称可沿用" % sc)
-        desc, pdesc = rec["desc"] or str(entry.get("design_text") or "").strip(), rec.get("pdesc", "")
-        if model:
-            model = dict(model)
-            old = model.get("card") or {}
-            model["card"] = cardinfo.model_card(rec)
-            if old.get("kind") and old["kind"] != model["card"]["kind"]:
-                report.warn(label, "Effect Model 里写的卡种是 %s，卡片数据是 %s，以卡片数据为准" % (old["kind"], model["card"]["kind"]))
-            model.setdefault("schema", "ygodiy-effect/0.1")
-            try:
-                result = build_blocks(model, counter_names) if is_blocks(model) else build_effect(model)
-            except Exception as ex:   # 生成器不认识的写法：整张卡导不出来，但不影响别的卡
-                report.error(label, "生成脚本失败：%s" % ex)
+        try:
+            card_script = _apply_effect(rec, entry, model, counter_names, manifest.get("text_source"),
+                                        bool(database_path), report)
+            if card_script is None:
                 continue
-            for level, where, msg in result["issues"]:
-                (report.error if level == "error" else report.warn)(label, "%s %s" % (where, msg))
-            differs = desc and desc.replace("\r", "").strip() != result["desc"].strip()
-            if manifest.get("text_source") == "generated":
-                if differs:
-                    report.warn(label, "卡面文本和积木生成的规范文本不同，卡包里用积木生成的")
-                desc, pdesc = result["desc"], result["pdesc"]
-            else:
-                if differs:
-                    report.warn(label, "卡面文本和积木生成的规范文本不同，卡包里显示卡面文本，实际效果以脚本为准")
-                desc, pdesc = desc or result["desc"], pdesc or result["pdesc"]
-            card_script = result["lua"]
-            rec["strings"] = merge_strings(result["strings"], entry.get("strings"))
-        elif not database_path and not entry.get("script") and (rec["type"] & cardinfo.TYPE_EFFECT or not rec["type"] & cardinfo.TYPE_MONSTER):
-            report.warn(label, "没有 Effect Model：这张卡在对局里没有效果")
-        if entry.get("script"):             # 手写脚本优先于积木生成的
-            from blocks.lua_guard import problems
-            for text in (() if database_path else problems(entry["script"])):
-                report.error(label, "手写脚本：" + text)
-            card_script = entry["script"]
-            rec["strings"] = merge_strings(rec.get("strings") or [], entry.get("strings"))
+            rec["cdb_desc"] = cardinfo.original_value(original, "cdb_desc", rec["cdb_desc"])
+        except cardinfo.CardDataError as ex:
+            report.error(label, str(ex))
+            continue
         if card_script:
             scripts[code] = card_script
-        for n in (() if database_path else stringids_used(card_script)):
-            if n >= 16:
-                report.error(label, "aux.Stringid(id,%d) 超出范围，请在脚本中改用 0～15。" % n)
-            elif n >= len(rec["strings"]) or not rec["strings"][n]:
-                report.error(label, "aux.Stringid(id,%d) 缺少提示文字 str%d。打开「效果 → 卡片数据」，填写 str%d。"
-                             % (n, n + 1, n + 1))
-        rec["cdb_desc"] = cardinfo.ygopro_desc(rec, desc, pdesc)
         if not database_path:
             image = None
             if entry.get("art"):
@@ -291,9 +327,6 @@ def build_manifest(manifest, base, out_dir, assets_dir=None, known_codes=None, d
         rec["category"] = int(entry.get("category", 0))
         if entry.get("alias"):
             rec["alias"] = int(entry["alias"])
-        for key, pair in (entry.get("cdb_original") or {}).items():
-            if key in ("name", "type", "level", "attribute", "race", "atk", "def", "cdb_desc") and rec[key] == pair[0]:
-                rec[key] = pair[1]
         records.append(rec)
         token_refs.extend((label, ref) for ref in cardinfo.referenced_tokens(model))
         official_refs.extend((label, ref) for ref in cardinfo.referenced_tokens(model, "official"))
@@ -305,19 +338,7 @@ def build_manifest(manifest, base, out_dir, assets_dir=None, known_codes=None, d
                                                                      known_codes[token["code"]]))
             records.append(token)
 
-    token_codes = {r["code"] for r in records if r["type"] & cardinfo.TYPE_TOKEN}
-    for label, ref in token_refs:
-        if ref not in token_codes:
-            report.error(label, "卡号 %s 所引用的衍生物不在本次导出的卡包中。" % ref)
-    if official_refs:
-        from .mdpro3 import official_tokens
-        official = official_tokens()
-        exported = {r["code"] for r in records}
-        for label, ref in official_refs:
-            if ref in exported or (official and ref not in official):
-                report.error(label, f"卡号 {ref} 不是可引用的 MDPro3 内置衍生物，或与本包卡片重号。")
-            elif not official:
-                report.warn(label, f"本机未找到 MDPro3 衍生物库，目标客户端须有内置衍生物 {ref}。")
+    _check_token_refs(records, token_refs, official_refs, report)
     _check_collisions(records, scripts, report)
     if not report.ok:
         return None, report

@@ -13,13 +13,32 @@ NUMBERED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
 
 
 def effect_texts(text):
-    matches = list(re.finditer("[" + NUMBERED + "]\\s*[:：]", text))
+    # 兼容玩家省略冒号的独立编号，避免把「这个卡名的①②效果」当成正文开头。
+    markers = "[" + NUMBERED + "]"
+    matches = list(re.finditer(markers + r"\s*[:：]|(?:^|(?<=[。\n]))[ \t]*" + markers +
+                               r"(?![" + NUMBERED + r"]|效果|的效果)(?:\s*[:：])?", text))
     if not matches:
         return [(1, text, "")]
     header = text[:matches[0].start()]
-    return [(NUMBERED.index(m.group()[0]) + 1,
+    return [(NUMBERED.index(m.group().strip()[0]) + 1,
              text[m.end():matches[i + 1].start() if i + 1 < len(matches) else len(text)], header)
             for i, m in enumerate(matches)]
+
+
+def count_limits(number, body, header):
+    """只取本编号共用或独享的次数，返回原文与可解析的上限。"""
+    limits = []
+    for part in re.split(r"[。；\n]", header + body):
+        match = re.search(r"(?:回合|决斗)[^，。；]{0,28}?([0-9０-９一二三四五六七八九十两]+)\s*次", part)
+        if not match:
+            continue
+        numbers = [NUMBERED.index(c) + 1 for c in part if c in NUMBERED]
+        if numbers and number not in numbers:
+            continue
+        value = match[1].translate(str.maketrans("一二三四五六七八九两", "1234567892"))
+        value = "10" if value == "十" else value
+        limits.append((part[:match.end()].strip(), int(value) if value.isdecimal() and len(value) <= 5 else None))
+    return limits
 
 
 def required(text):
@@ -28,13 +47,17 @@ def required(text):
         keys = ["positive"]
         if re.search(r"「[^」]+」以外|同名.*以外", body):
             keys.append("same_name_only")
-        if re.search(r"(?:回合|决斗).*(?:次|其中|各能)", header + body):
+        if count_limits(number, body, header):
             keys.append("count_exceeded")
-        if re.search(r"才能|的场合|不能", body):
+        # 单纯的支付要求已有“代价不足”，反转途径另有专门对照。
+        condition = re.split(r"(?:才能|可以|必须)?发动[。；，,]", body, maxsplit=1)[0]
+        condition = re.sub(r"(?:支付|付出)\s*\d+\s*(?:点)?(?:基本分|LP)", "", condition, flags=re.I)
+        if "反转" not in condition and (re.search(r"的场合|为对象|攻击宣言|以下|以上", condition)
+                                    or bool(condition.strip(" ，,。")) and re.search(r"才能发动|时(?:可以)?发动", body)):
             keys.append("condition_unmet")
         if "为对象" in body:
             keys.append("no_target")
-        if re.search(r"(?:丢弃|解放|支付|把[^。]*?(?:除外|送去墓地))[^。]*?才能发动", body):
+        if re.search(r"(?:丢弃|解放|支付|付出|把[^。]*?(?:除外|送去墓地))[^。]*?才能发动", body):
             keys.append("insufficient_cost")
         if re.search(r"才能发动|可以发动", body):
             keys.append("decline")
@@ -60,7 +83,7 @@ def apply_template(scene):
         assertion = params.get("availability", {})
         scene["expect"].append(dict(check="offered", player=assertion.get("player", 0),
             card=assertion.get("card", "self"), effect=assertion.get("effect", scene["effect"]),
-            **{"as": assertion.get("as", "activate"), **({"from": assertion["from"]} if "from" in assertion else {})}, eq=False))
+            **{"as": assertion.get("as", "activate"), **{k: assertion[k] for k in ("from", "seq") if k in assertion}}, eq=False))
     if key == "decline" and not any(i.get("decline") for i in scene["intents"]):
         raise ValueError("选择不发动模板须在发动意图中填写decline=true。")
     if key.startswith("flip_"):

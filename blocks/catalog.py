@@ -12,261 +12,102 @@
 槽还可以只收某几种积木（代价槽只收能当代价的动作）。
 """
 
-import functools
-import json
-import os
+from effect_model.counters import counter_name as counter_name
 
-from .card_queries import CAPABILITIES, CARD_STATES, CARD_VALUES, PREVIOUS_VALUES, RELATIONS, SHUFFLE_PILES, choices
+from . import mechanisms
+from .card_queries import (
+    CAPABILITIES,
+    CARD_STATES,
+    CARD_VALUES,
+    PREVIOUS_VALUES,
+    RELATIONS,
+    SHUFFLE_PILES,
+    choices,
+)
+from .catalog_base import (
+    ACTIVITIES,
+    AGAINST,
+    ANNOUNCE,
+    ANY_PLAYER,
+    ATTRIBUTES,
+    BACKROW_TYPES,
+    CARD_LOCATIONS,
+    CHAIN_CATS,
+    CHAIN_KINDS,
+    CMPS,
+    CONT_MODES,
+    DAMAGE_STEP,
+    DECK_SEQ,
+    DELAY_WHEN,
+    EFFECT_TYPES,
+    EVENTS,
+    FACES,
+    FIELD_ZONES,
+    FLAG_ON,
+    FLAG_RESETS,
+    FUSION_MATS,
+    KINDS,
+    LIMITS,
+    PARTS,
+    PHASES,
+    PLACE_ZONES,
+    PLAYER_EVENTS,
+    PLAYER_RESETS,
+    PLAYERS,
+    POSITIONS,
+    PROC_RANGES,
+    RACES,
+    RANGES,
+    REASON_MATCH,
+    REASONS,
+    RESETS,
+    RITUAL_FROM,
+    RITUAL_LEVELS,
+    SS_POSITIONS,
+    SS_RULES,
+    STATS,
+    SUBTYPES,
+    SUMMON_METHODS,
+    TO_POSITIONS,
+    UNIQUE_SIDES,
+    UPTO,
+    WHO,
+    ZONES,
+    Block,
+    _opt,
+    code_zh,
+    events_of,
+    token_label,
+)
+from .catalog_base import BATTLE_CHECKS as BATTLE_CHECKS
+from .catalog_base import BATTLE_POSITIONS as BATTLE_POSITIONS
+from .catalog_base import BOARD_ZONES as BOARD_ZONES
+from .catalog_base import MATERIAL_TYPES as MATERIAL_TYPES
+from .catalog_base import MAX_CARD_CODE as MAX_CARD_CODE
+from .catalog_base import RELATION_ACTIONS as RELATION_ACTIONS
+from .catalog_base import RELATION_CHECKS as RELATION_CHECKS
+from .catalog_base import MultiMap as MultiMap
+from .catalog_base import banish_chain_after as banish_chain_after
+from .catalog_base import canonical_token as canonical_token
+from .catalog_base import effect_codes as effect_codes
+from .catalog_base import multi_parts as multi_parts
+from .catalog_base import token_source as token_source
 from .script import palette as script_palette
 from .selection import DIFFERENT, DISTINCT, distinct_text
-
-HERE = os.path.dirname(os.path.abspath(__file__))
-MAX_CARD_CODE = 999_999_999
-
-PLAYERS = [("you", "自己"), ("opp", "对方")]
-WHO = [("you", "自己"), ("opp", "对方"), ("both", "双方")]
-ANY_PLAYER = [("any", "双方")] + PLAYERS
-# 区域、位置、种族、属性、卡种……都可以勾好几个（多选字段，值用「+」连起来，如 hand+grave）。
-# 旧存档里的 hand_grave 这种（下划线连的地方）照样认得。
-ZONES = [("mzone", "怪兽区"), ("field", "场上"), ("szone", "魔法与陷阱区域"), ("hand", "手卡"), ("deck", "卡组"),
-         ("grave", "墓地"), ("banished", "除外状态"), ("extra", "额外卡组"), ("pzone", "灵摆区域"), ("fzone", "场地区域")]
-CARD_LOCATIONS = ZONES + [("overlay", "超量素材区")]
-# 永续效果、「让一片区域的卡适用效果」能管的区域（场上以外也行：「双方不能从卡组把卡送去墓地」）
-FIELD_ZONES = [("mzone", "怪兽区"), ("szone", "魔法与陷阱区域"), ("field", "场上"), ("hand", "手卡"), ("deck", "卡组"),
-               ("grave", "墓地"), ("banished", "除外状态")]
-RACES = [("warrior", "战士族"), ("spellcaster", "魔法师族"), ("fairy", "天使族"), ("fiend", "恶魔族"), ("zombie", "不死族"),
-         ("machine", "机械族"), ("aqua", "水族"), ("pyro", "炎族"), ("rock", "岩石族"), ("winged_beast", "鸟兽族"),
-         ("plant", "植物族"), ("insect", "昆虫族"), ("thunder", "雷族"), ("dragon", "龙族"), ("beast", "兽族"),
-         ("beast_warrior", "兽战士族"), ("dinosaur", "恐龙族"), ("fish", "鱼族"), ("sea_serpent", "海龙族"),
-         ("reptile", "爬虫类族"), ("psychic", "念动力族"), ("divine", "幻神兽族"), ("wyrm", "幻龙族"),
-         ("cyberse", "电子界族"), ("illusion", "幻想魔族")]
-ATTRIBUTES = [("light", "光"), ("dark", "暗"), ("earth", "地"), ("water", "水"), ("fire", "炎"), ("wind", "风"),
-              ("divine", "神")]
-KINDS = [("monster", "怪兽"), ("spell", "魔法卡"), ("trap", "陷阱卡")]
-SUBTYPES = [("normal", "通常"), ("effect", "效果"), ("tuner", "调整"), ("fusion", "融合"), ("synchro", "同调"),
-            ("xyz", "超量"), ("link", "连接"), ("ritual", "仪式"), ("pendulum", "灵摆"), ("quick", "速攻"),
-            ("continuous", "永续"), ("equip", "装备"), ("field", "场地"), ("counter", "反击"),
-            ("token", "衍生物"), ("flip", "反转"), ("trapmonster", "陷阱怪兽"), ("spirit", "灵魂"), ("gemini", "二重"), ("union", "同盟"), ("toon", "卡通")]
-POSITIONS = [("faceup", "表侧表示"), ("facedown", "里侧表示"), ("attack", "攻击表示"), ("defense", "守备表示")]
-TO_POSITIONS = [("attack", "表侧攻击表示"), ("defense", "表侧守备表示"), ("facedown", "里侧守备表示"),
-                ("swap", "攻击 ↔ 守备")]
-CMPS = [(">=", "≥"), ("<=", "≤"), ("==", "="), (">", ">"), ("<", "<"), ("!=", "≠")]
-EFFECT_TYPES = [("activate", "魔法·陷阱卡的发动"), ("ignition", "起动效果"), ("trigger_o", "诱发效果（可以选择发动）"),
-                ("trigger_f", "诱发效果（必须发动）"), ("quick_o", "诱发即时效果"), ("quick_f", "诱发即时效果（必须发动）"),
-                ("flip", "反转效果"),
-                ("listener", "每次……（不入连锁）")]
-EVENTS = [("free", "（没有，自由时点）"), ("summon", "这张卡召唤成功"), ("spsummon", "这张卡特殊召唤成功"),
-          ("summon_both", "这张卡召唤·特殊召唤成功"),
-          ("to_grave", "这张卡被送去墓地"), ("destroyed", "这张卡被破坏"), ("draw", "抽卡"),
-          ("attack", "攻击宣言"), ("chaining", "卡或效果发动"), ("standby", "准备阶段"), ("end", "结束阶段"),
-          ("be_attacked", "这张卡被选为攻击对象"), ("battle_end", "战斗阶段结束"),
-          ("battle_destroyed", "这张卡被战斗破坏"), ("effect_destroyed", "这张卡被效果破坏"),
-          ("battle_destroying", "这张卡战斗破坏对方怪兽"), ("leave_field", "这张卡从场上离开"),
-          ("field_to_grave", "这张卡从场上送去墓地"), ("banished", "这张卡被除外"), ("released", "这张卡被解放"),
-          ("to_hand", "这张卡加入手卡"), ("flip_summon", "这张卡反转召唤成功"), ("flip", "这张卡反转"), ("be_material", "这张卡作为素材"),
-          ("battle_damage", "这张卡给与对方战斗伤害"), ("be_targeted", "这张卡成为效果的对象"),
-          ("monster_summoned", "怪兽召唤成功"), ("monster_spsummoned", "怪兽特殊召唤成功"),
-          ("summon_attempt", "怪兽要被召唤之际"), ("spsummon_attempt", "怪兽要被特殊召唤之际"),
-          ("battle_start", "这张卡进行战斗的伤害步骤开始时"), ("pre_damage_calc", "这张卡进行战斗的伤害计算前"),
-          ("battle_confirm", "这张卡进行战斗的伤害步骤开始后（翻开里侧之后）"),
-          ("battled", "这张卡进行战斗的伤害计算后"), ("damage_step_end", "这张卡进行战斗的伤害步骤结束时"),
-          ("monster_summoned_both", "怪兽召唤·特殊召唤成功"), ("player_battle_damaged", "玩家受到战斗伤害"),
-          ("player_damaged", "玩家受到伤害（战斗·效果）"), ("equip_battle_damage", "装备怪兽给与对方战斗伤害"),
-          ("cards_to_grave", "卡被送去墓地"), ("cards_banished", "卡被除外"), ("cards_destroyed", "卡被破坏"),
-          ("cards_to_hand", "卡加入手卡"), ("cards_to_deck", "卡回到卡组"), ("cards_leave_field", "卡从场上离开"),
-          ("monster_battle_destroyed", "怪兽被战斗破坏"), ("monster_battle_start", "怪兽进行战斗的伤害步骤开始时"),
-          ("monster_damage_step_end", "怪兽进行战斗的伤害步骤结束时"),
-          ("chain_solved", "卡或效果的处理完了"), ("chain_negated", "卡或效果的发动被无效"), ("chain_end", "连锁全部处理完"),
-          ("chain_disabled", "连锁中效果本身被无效"), ("break_effect", "同一效果分步处理之间"),
-          ("bp_start", "战斗阶段开始时"), ("cards_set", "魔法·陷阱卡被盖放"), ("monsters_set", "怪兽被里侧盖放"),
-          ("pos_changed", "表示形式变更"), ("detached", "超量素材被取除"), ("recovered", "回复基本分"),
-          ("equipped", "装备卡被装备"), ("leaving", "这张卡要从场上离开（配合「每次……」）"), ("cards_moved", "卡移动"),
-          ("predraw", "抽卡阶段的通常抽卡前")]
-CHAIN_KINDS = [("monster", "怪兽的效果"), ("spell", "魔法卡（的效果）"), ("trap", "陷阱卡（的效果）"),
-               ("activation", "魔法·陷阱卡的发动"), ("from_hand", "在手卡发动的"), ("from_grave", "在墓地发动的"),
-               ("from_field", "在场上发动的")]
-# 时机里「谁的」有意义的那些（抽卡、攻击、发动、阶段、怪兽召唤……）
-PLAYER_EVENTS = ("draw", "attack", "chaining", "standby", "end", "battle_end", "be_targeted", "monster_summoned",
-                 "monster_spsummoned", "summon_attempt", "spsummon_attempt", "monster_summoned_both",
-                 "player_battle_damaged", "player_damaged", "cards_to_grave", "cards_banished", "cards_destroyed",
-                 "cards_to_hand", "cards_to_deck", "cards_leave_field", "monster_battle_destroyed", "monster_battle_start",
-                 "monster_damage_step_end", "chain_solved", "chain_negated", "chain_disabled", "bp_start", "cards_set", "monsters_set",
-                 "pos_changed", "detached", "recovered", "equipped", "cards_moved", "predraw")
-# 发动 / 适用的位置：可以勾好几个（「这张卡在手卡·墓地存在的场合」「把场上·墓地的这张卡除外才能发动」）
-RANGES = [("mzone", "怪兽区"), ("szone", "魔法与陷阱区域"), ("fzone", "场地区域"), ("pzone", "灵摆区域"),
-          ("hand", "手卡"), ("grave", "墓地"), ("banished", "除外状态")]
-LIMITS = [("", "不限次数"), ("card", "这张卡1回合1次"), ("name", "这个卡名1回合1次"),
-          ("name_shared", "这个卡名的这几个效果1回合只能用其中1个"), ("activate_card", "这个卡名的卡1回合只能发动1张"),
-          ("chain", "同一连锁上只能发动1次"), ("card_shared", "这张卡的这几个效果1回合只能用其中1个"),
-          ("duel", "这个卡名的效果1场决斗只能用1次")]
-DAMAGE_STEP = [("", "不能在伤害步骤发动"), ("yes", "伤害步骤也能发动"), ("calc", "伤害计算时也能发动")]
-SS_POSITIONS = [("faceup", "表侧表示（自己选攻守）"), ("attack", "表侧攻击表示"), ("defense", "表侧守备表示"),
-                ("facedown", "里侧守备表示")]
-BACKROW_TYPES = [("as_spell", "永续魔法"), ("as_trap", "永续陷阱")]
-PLACE_ZONES = [("szone", "魔法与陷阱区域"), ("fzone", "场地区域"), ("pzone", "灵摆区域")] + [(key, "把怪兽当作" + label) for key, label in BACKROW_TYPES]
-FUSION_MATS = [("hf", "手卡·场上"), ("hfg", "手卡·场上·墓地（墓地的除外）"), ("hfd", "手卡·场上·卡组"),
-               ("hand", "手卡"), ("field", "场上")]
-RITUAL_LEVELS = [("greater", "等级合计在仪式怪兽的等级以上"), ("equal", "等级合计和仪式怪兽的等级相同")]
-RITUAL_FROM = [("hand", "手卡"), ("hand_grave", "手卡·墓地"), ("hand_deck", "手卡·卡组")]
-FLAG_ON = [("card", "这张卡"), ("player", "自己（玩家）")]
-FLAG_RESETS = [("end_of_turn", "到回合结束"), ("permanent", "一直（卡离场前 / 整场决斗）")]
-STATS = [("atk", "攻击力"), ("def", "守备力"), ("level", "等级")]
-UNIQUE_SIDES = [("you", "自己场上"), ("both", "双方场上")]
-SS_RULES = [("any", "不限"), ("proc_only", "只能用这张卡的召唤手续"), ("own_effect", "只能用这张卡自己的效果"),
-            ("by_cards", "只能用这样的卡的效果（下面的槽）"), ("fusion", "只能融合召唤"), ("synchro", "只能同调召唤"),
-            ("xyz", "只能超量召唤"), ("link", "只能连接召唤"), ("ritual", "只能仪式召唤")]
-PROC_RANGES = [("hand", "手卡"), ("grave", "墓地"), ("banished", "除外状态"), ("deck", "卡组")]
-DELAY_WHEN = [("this_end", "这个回合的结束阶段"), ("next_standby", "下次的自己准备阶段"), ("next_end", "下个回合的结束阶段")]
-ACTIVITIES = [("draw", "抽卡的张数"), ("spsummon", "特殊召唤的次数"), ("summon", "召唤的次数"), ("attack", "攻击的次数"),
-              ("chain", "发动卡和效果的次数")]
-ANNOUNCE = [("attribute", "属性"), ("race", "种族"), ("type", "卡的种类（怪兽·魔法·陷阱）"), ("level", "等级（1～12）"),
-            ("card", "卡名"), ("number", "数字（1～12）"), ("race_or_attr", "种族或者属性（先选宣言哪个）")]
-FACES = [("up", "表侧表示"), ("down", "里侧表示")]
-UPTO = [("", "正好这么多"), ("yes", "最多这么多（至少1张）")]
-DECK_SEQ = [("shuffle", "洗进卡组"), ("top", "卡组最上面"), ("bottom", "卡组最下面"), ("bottom_order", "卡组最下面（按喜欢的顺序）")]
-AGAINST = [("any", "所有效果"), ("opp", "只对对方的效果")]
-SUMMON_METHODS = [("special", "特殊召唤"), ("advance", "上级召唤"), ("fusion", "融合召唤"), ("synchro", "同调召唤"),
-                  ("xyz", "超量召唤"), ("link", "连接召唤"), ("ritual", "仪式召唤"), ("pendulum", "灵摆召唤")]
-REASONS = [("battle", "战斗"), ("effect", "效果"), ("cost", "代价"), ("material", "作为素材"), ("release", "解放"),
-           ("discard", "丢弃"), ("destroy", "破坏"), ("fusion", "作为融合素材"), ("synchro", "作为同调素材"),
-           ("xyz", "作为超量素材"), ("link", "作为连接素材"), ("return", "回到墓地"), ("reveal", "被翻开"),
-           ("draw", "抽卡")]
-PHASES = [("main", "主要阶段"), ("main1", "主要阶段1"), ("main2", "主要阶段2"), ("battle", "战斗阶段"),
-          ("standby", "准备阶段"), ("end", "结束阶段"), ("draw", "抽卡阶段"), ("battle_step", "战斗步骤"),
-          ("damage", "伤害步骤"), ("damage_calc", "伤害计算时")]
-PARTS = [("monster", "怪兽效果 / 魔陷效果"), ("pendulum", "灵摆效果")]
-RESETS = [("permanent", "一直（离场前）"), ("end_of_turn", "到回合结束"), ("end_of_next_turn", "到下个回合结束"),
-          ("next_standby", "到下次的自己准备阶段"), ("opp_turn_end", "到对方回合结束")]
-PLAYER_RESETS = [("end_of_turn", "到回合结束"), ("end_of_next_turn", "到下个回合结束"), ("permanent", "整场决斗"),
-                 ("next_standby", "到下次的自己准备阶段"), ("opp_turn_end", "到对方回合结束")]
-CHAIN_CATS = [("destroy", "破坏卡"), ("special_summon", "特殊召唤"), ("search", "从卡组把卡加入手卡"), ("remove", "除外"),
-              ("to_grave", "送去墓地"), ("draw", "抽卡"), ("negate", "让发动无效"), ("to_hand", "让卡回到手卡")]
-CONT_MODES = [("self", "这张卡自己"), ("zone", "一片区域里的卡"), ("player", "玩家"), ("equipped", "装备怪兽"),
-              ("card_target", "这张卡的对象怪兽")]
-from effect_model.counters import counter_name
-
-
-@functools.lru_cache(maxsize=None)
-def effect_codes():
-    """引擎的全部效果代码（259 种），常用的在前。"""
-    with open(os.path.join(HERE, "effect_codes.json"), encoding="utf-8") as f:
-        return json.load(f)["codes"]
-
-
-def code_zh(name):
-    return next((c["zh"] for c in effect_codes() if c["name"] == name), name)
-
-
-def token_source(node):
-    if node.get("block") == "summon_pack_token":
-        return "pack"
-    return node.get("source", "pack" if node.get("code") else "inline")
-
-
-def token_label(node):
-    if token_source(node) == "inline":
-        return "「%s」" % node.get("name", "衍生物")
-    if not node.get("code"):
-        return "衍生物（请选择）"
-    return "「%s」（%s）" % (node.get("name") or "衍生物", node["code"])
-
-
-def canonical_token(node):
-    if isinstance(node, dict) and (node.get("block") == "summon_pack_token" or
-                                   node.get("block") == "create_token" and "source" not in node):
-        return dict(node, block="create_token", source=token_source(node))
-    return node
-
-
-class Block:
-    """fields：[(名字, 中文, 类型 choice/multi（可以勾几个）/int/text/code/lua, 选项或默认值)]；
-    slots：[(名字, 中文, 接受的类型, 能放几块 1/0=不限, 只收哪些积木 或 None)]。show(node) 返回列表里这一行的字。"""
-
-    def __init__(self, key, kind, category, label, fields=(), slots=(), show=None, hint=""):
-        self.key, self.kind, self.category, self.label = key, kind, category, label
-        self.fields = list(fields)
-        self.slots = [tuple(s) + (None,) * (5 - len(s)) for s in slots]
-        self.hint = hint
-        self._show = show
-
-    def defaults(self):
-        node = {"block": self.key}
-        for name, _, ftype, opt in self.fields:
-            node[name] = opt[0][0] if ftype in ("choice", "multi") else (effect_codes()[0]["name"] if ftype == "code" else opt)
-        for slot in self.slots:
-            node[slot[0]] = []
-        return node
-
-    def show(self, node, counter_names=None):
-        if "counter" in node:
-            node = dict(node, counter_text=counter_name(node["counter"], counter_names))
-        return self._show(node) if self._show else self.label
-
-
-def multi_parts(value, keys):
-    """多选字段的值 → 各个选项（「hand+grave」；旧存档的「hand_grave」也拆得开）。"""
-    out = []
-    for p in str(value or "").split("+"):
-        if p in keys or "_" not in p or not all(x in keys for x in p.split("_")):
-            out.append(p)
-        else:
-            out += p.split("_")
-    return list(dict.fromkeys(out))
-
-
-class MultiMap(dict):
-    """查表时认得组合值：各个选项分别查，再用 join 连起来。
-    wrap：外面加括号（Lua 表达式）；strip：去掉共同的前后缀（「魔法卡·陷阱卡」→「魔法·陷阱卡」）；
-    alias：组合里改用的说法（发动位置组合里「怪兽区」说成「场上」）。"""
-
-    def __init__(self, data, join, wrap=False, strip=False, alias=None):
-        super().__init__(data)
-        self.join, self.wrap, self.strip, self.alias = join, wrap, strip, alias or {}
-
-    def __missing__(self, key):
-        ps = multi_parts(key, self)
-        if len(ps) < 2 or any(not dict.__contains__(self, p) for p in ps):
-            raise KeyError(key)
-        vals = list(dict.fromkeys(self.alias.get(p, dict.__getitem__(self, p)) for p in ps))
-        if len(vals) == 1:
-            return vals[0]
-        if self.strip:
-            pre = os.path.commonprefix(vals)
-            suf = os.path.commonprefix([v[::-1] for v in vals])[::-1]
-            if pre and all(len(v) > len(pre) for v in vals):
-                vals = [vals[0]] + [v[len(pre):] for v in vals[1:]]
-            if suf and all(len(v) > len(suf) for v in vals):
-                vals = [v[:-len(suf)] for v in vals[:-1]] + [vals[-1]]
-        text = self.join.join(vals)
-        return "(%s)" % text if self.wrap else text
-
-
-def events_of(node):
-    """效果的全部时机：时机字段可以勾几个；旧存档另有一个 event2（「另一个时机」）。没有时机是 ["free"]。"""
-    evs = [e for e in multi_parts(node.get("event") or "free", dict(EVENTS)) if e != "free"]
-    ev2 = node.get("event2") or "free"
-    if ev2 != "free" and ev2 not in evs:
-        evs.append(ev2)
-    return evs or ["free"]
-
-
-def _opt(options, value):
-    d = dict(options)
-    if value in d:
-        return d[value]
-    ps = multi_parts(value, d)
-    return "·".join(d.get(p, p) for p in ps) if all(p in d for p in ps) else value
-
 
 BLOCKS = {}
 
 
 def _add(*blocks):
     for b in blocks:
+        if b.key in BLOCKS:
+            raise ValueError("重复的积木名 %s" % b.key)
         BLOCKS[b.key] = b
 
 
-COST_ACTS = ["discard", "send_to_gy", "banish", "release", "pay_lp", "detach", "to_deck", "remove_counter", "reveal", "to_hand", "mill_deck"]
+COST_ACTS = ["discard", "send_to_gy", "banish", "release", "pay_lp", "detach", "to_deck", "remove_counter", "reveal", "to_hand", "mill_deck", "half_lp", "spend_flag"]
+REGISTER_FACE = [("auto", "自动（按效果代码和筛选）"), ("faceup", "仅表侧"), ("facedown", "仅里侧"), ("both", "表里侧都可")]
+MAX_RANK_STEPS = 255
 
 
 def _effect_show(n):
@@ -274,6 +115,7 @@ def _effect_show(n):
     ev = "" if evs == ["free"] else " · 时机：%s%s" % (
         "" if n.get("event_player", "any") == "any" or not any(e in PLAYER_EVENTS for e in evs)
         else _opt(PLAYERS, n["event_player"]), "或".join(_opt(EVENTS, e) for e in evs))
+    ev += {"when": "时", "if": "的场合"}.get(n.get("timing"), "")
     return "效果：%s%s%s%s" % (_opt(EFFECT_TYPES, n["type"]), ev, "" if not n.get("limit") else " · " + _opt(LIMITS, n["limit"]),
                             " · 灵摆效果" if n.get("part") == "pendulum" else "")
 
@@ -301,29 +143,34 @@ _add(
     Block("effect", "hat", "效果", "会发动的效果",
           [("type", "效果类型", "choice", EFFECT_TYPES),
            ("event", "时机（可以勾几个）", "multi", EVENTS),
+           ("timing", "时 / 场合（可选诱发、诱发即时、魔陷发动）", "choice",
+            [("auto", "自动（沿用原有规则）"), ("when", "时（可能错过时点）"), ("if", "场合（允许延后响应）")]),
            ("event_player", "谁的（抽卡、攻击、发动、阶段）", "choice", ANY_PLAYER),
            ("range", "在哪里发动", "multi", RANGES), ("limit", "次数", "choice", LIMITS),
            ("limit_n", "次数：几次（1回合2次就填 2）", "int", 1),
            ("damage_step", "伤害步骤", "choice", DAMAGE_STEP),
+           ("side", "发动方", "choice", [("", "通常"), ("both", "双方都能发动"), ("event", "由事件玩家发动")]),
+           ("condition_timing", "诱发条件检查时点", "choice", [("", "通常"), ("activation", "即将发动时再检查")]),
            ("chain_limit", "对应", "choice", [("", "可以对应"), ("opp", "对方不能对应这个效果的发动"), ("all", "双方都不能对应"),
-                                            ("opp_end", "直到连锁结束对方不能发动卡的效果")]),
+                                            ("opp_end", "直到连锁结束对方不能发动卡的效果"), ("all_end", "直到连锁结束双方都不能发动卡的效果")]),
            ("unstoppable", "无效", "choice", [("", "可以被无效"), ("yes", "这个效果的发动和效果不会被无效化")]),
            ("part", "灵摆卡：写在哪一栏", "choice", PARTS)],
           [("twice_when", "1回合1次时：这个条件满足就最多2次（可以空着）", "cond", 1), ("condition", "发动条件", "cond", 1), ("cost", "代价", "stmt", 0, COST_ACTS),
            ("target", "对象（取对象；「自己1只和对方1只」放两块）", "target", 0), ("operation", "处理", "stmt", 0),
            ("modes", "发动时选一个分支（用了这个，上面的对象和处理要空着）", "option", 0, ("effect_mode",))],
           show=_effect_show,
-          hint="对应引擎的 Effect.CreateEffect：类型、事件、发动位置、次数；下面四个槽是发动条件、代价、对象、处理"),
+          hint="送墓等可选响应事件可以选择「时 / 场合」。只在本卡攻击宣言时发动，请加条件「攻击者是这张卡」。"),
     Block("continuous", "hat", "效果", "永续效果",
           [("mode", "适用于", "choice", CONT_MODES), ("code", "效果代码", "code", None),
            ("range", "这张卡在哪里时适用", "multi", RANGES),
            ("who", "一片区域：谁的", "choice", WHO), ("where", "一片区域：哪里", "multi", FIELD_ZONES),
+           ("face", "一片区域：适用范围", "choice", REGISTER_FACE),
            ("player", "玩家：谁", "choice", WHO), ("against", "抗性只对谁（对象 / 效果破坏 / 不受影响）", "choice", AGAINST),
            ("part", "灵摆卡：写在哪一栏", "choice", PARTS)],
           [("condition", "适用条件（不需要可以空着）", "cond", 1), ("value", "数值（不需要可以空着）", "number", 1),
            ("filter", "只对这样的卡（不需要可以空着）", "filter", 0), ("value_cards", "数值：只对这样的卡成立（可以空着）", "filter", 0)],
           show=_cont_show,
-          hint="不发动、一直适用：EFFECT_TYPE_SINGLE / FIELD / EQUIP（装备怪兽）+ 引擎的效果代码（259 种）"),
+          hint="不发动、一直适用：EFFECT_TYPE_SINGLE / FIELD / EQUIP（装备怪兽）+ 引擎的效果代码"),
     Block("immunity", "hat", "效果", "分类抗性（不受怪兽、魔法或陷阱效果影响）",
           [("kind", "不受哪些效果影响（可多选）", "multi", KINDS),
            ("against", "效果来源", "choice", [("any", "双方"), ("opp", "仅对方"), ("other", "这张卡以外的卡")]),
@@ -337,6 +184,7 @@ _add(
           [("mode", "保护谁", "choice", [("self", "这张卡"), ("others", "自己场上这样的卡（下面的槽）")]),
            ("range", "这张卡在哪里时有效", "multi", RANGES), ("limit", "次数", "choice", [("", "不限"), ("card", "1回合1次")])],
           [("protect", "保护的卡（选「自己场上这样的卡」时）", "filter", 0),
+           ("substitute", "代替破坏自己场上 1 张这样的卡（和下方代价二选一）", "filter", 0),
            ("cost", "作为代替做什么", "stmt", 0, COST_ACTS)],
           show=lambda n: "代替破坏：%s被战斗·效果破坏时" % ("这张卡" if n["mode"] == "self" else "自己场上的卡"),
           hint="EFFECT_DESTROY_REPLACE：「被破坏的场合，可以作为代替把……」（不入连锁）"),
@@ -379,6 +227,8 @@ _add(
           [("method", "召唤方法", "choice", [("synchro", "同调"), ("xyz", "超量"), ("link", "连接")]),
            ("count", "几只（同调：调整以外的；超量：素材数；连接：最少）", "int", 1),
            ("more", "数量", "choice", [("", "正好这么多"), ("yes", "这么多以上")]),
+           ("same", "连接素材共通条件", "choice", [("", "不限"), ("race", "种族相同"), ("attribute", "属性相同"),
+                                              ("both", "种族和属性都相同")]),
            ("rank", "超量：素材的等级", "int", 4),
            ("tuners", "同调：调整几只", "choice", [("", "1只"), ("two", "2只")])],
           [("tuner", "同调：调整要满足（可以空着）", "filter", 0), ("material", "素材要满足（同调：调整以外的）", "filter", 0),
@@ -389,6 +239,7 @@ _add(
           hint="aux.AddSynchroProcedure / AddXyzProcedure / AddLinkProcedure：卡上的素材行（写了就不用工作台的素材栏）"),
     Block("fusion_materials", "hat", "效果", "融合素材",
           [("count", "第二种素材几只", "int", 1), ("more", "第二种素材", "choice", [("", "正好这么多"), ("yes", "这么多以上")]),
+           ("attribute", "融合素材的属性", "choice", [("", "不限"), ("same", "相同"), ("different", "各不相同")]),
            ("contact", "接触融合", "choice", [("", "不是（用「融合」等融合召唤）"), ("deck", "把自己场上的素材回到卡组特殊召唤"),
                                          ("grave", "把自己场上的素材送去墓地特殊召唤"), ("banish", "把自己场上的素材除外特殊召唤")])],
           [("first", "第一种素材（空着就只用第二种）", "filter", 0), ("second", "第二种素材", "filter", 0),
@@ -477,8 +328,14 @@ _add(
           [("count_n", "几只（算出来的，可以空着）", "number", 1)],
           show=lambda n: "特殊召唤 %d 只%s" % (n.get("count", 1), token_label(n)),
           hint="点「新建」填写衍生物资料即可召唤；卡号自动分配，卡图可选。也可以查找本包或 MDPro3 内置的衍生物。"),
-    Block("negate_activation", "stmt", "动作", "那个发动无效", hint="Duel.NegateActivation"),
-    Block("negate_effect", "stmt", "动作", "那个效果无效", hint="Duel.NegateEffect"),
+    Block("negate_activation", "stmt", "动作", "那个发动无效", hint="对应「卡或效果发动」的连锁。Duel.NegateActivation"),
+    Block("negate_effect", "stmt", "动作", "那个效果无效", hint="对应「卡或效果发动」的连锁。要无效对象 T，请用「使指定卡片的效果无效」。"),
+    Block("disable_card", "stmt", "动作", "使指定卡片的效果无效",
+          [("reset", "期限", "choice", sorted(RESETS, key=lambda pair: pair[0] != "end_of_turn")),
+           ("related", "关联的连锁", "choice", [("yes", "同时无效尚未处理的关联效果"), ("no", "只登记持续无效")])],
+          [("cards", "哪些表侧卡（如对象 T）", "cards", 1)],
+          show=lambda n: "使指定卡片的效果无效（%s）" % _opt(RESETS, n["reset"]),
+          hint="无效场上表侧卡的效果。只想响应一次发动时，用「那个效果无效」。"),
     Block("change_chain_target", "stmt", "动作", "那个效果的对象转移", slots=[("cards", "转移给哪张卡", "cards", 1)],
           hint="Duel.ChangeTargetCard（时机：卡或效果发动时）"),
     Block("change_chain_effect", "stmt", "动作", "那个效果变成……", slots=[("body", "变成的效果（这里的「自己」是发动那个效果的玩家）", "stmt", 0)],
@@ -506,6 +363,13 @@ _add(
           [("filter", "召唤什么样的怪兽（可以空着）", "filter", 0)],
           show=lambda n: "用自己场上的怪兽为素材进行%s" % {"synchro": "同调召唤", "xyz": "超量召唤", "link": "连接召唤"}[n["method"]],
           hint="Duel.SynchroSummon / XyzSummon / LinkSummon"),
+    Block("rank_up", "stmt", "动作", "升阶超量召唤",
+          [("steps", "高几阶", "int", 1),
+           ("inherit", "原有超量素材", "choice", [("yes", "一起转移给新怪兽"), ("no", "按规则送去墓地")])],
+          [("cards", "作为素材的1只超量怪兽（空着则处理时选）", "cards", 1, ("target", "this_card", "pick")),
+           ("filter", "额外卡组的新超量怪兽须满足（可空）", "filter", 0)],
+          show=lambda n: "升阶超量召唤（高%d阶，%s原素材）" % (n["steps"], "继承" if n["inherit"] == "yes" else "不继承"),
+          hint="用自己场上1只表侧超量怪兽重叠升阶，当作超量召唤。需要取对象时接「对象 T」。"),
     Block("trap_monster", "stmt", "动作", "这张卡变成怪兽特殊召唤",
           [("mtype", "当作", "choice", [("normal", "通常怪兽"), ("effect", "效果怪兽")]),
            ("level", "等级", "int", 4), ("atk", "攻击力", "int", 1000), ("def", "守备力", "int", 1000),
@@ -555,19 +419,26 @@ _add(
 _add(
     Block("register", "stmt", "登记效果", "给卡片登记效果",
           [("code", "效果代码", "code", None), ("reset", "期限", "choice", RESETS),
+           ("face", "适用范围", "choice", REGISTER_FACE),
+           ("owner_related", "来源关联", "choice", [("", "独立适用"), ("yes", "与来源卡关联")]),
+           ("owner", "效果归属", "choice", [("", "通常"), *PLAYERS]),
            ("against", "抗性只对谁（对象 / 效果破坏 / 不受影响）", "choice", AGAINST)],
           [("cards", "哪些卡", "cards", 1), ("value", "数值（不需要可以空着）", "number", 1), ("value_cards", "数值：只对这样的卡成立（可以空着）", "filter", 0)],
-          show=lambda n: "给卡片登记效果：%s（%s）" % (code_zh(n["code"]), _opt(RESETS, n["reset"])),
-          hint="EFFECT_TYPE_SINGLE + RegisterEffect：引擎的 259 种效果代码都能选"),
+          show=lambda n: "给卡片登记效果：%s（%s，%s）" % (code_zh(n["code"]), _opt(RESETS, n["reset"]),
+                                               _opt(REGISTER_FACE, n.get("face", "auto"))),
+          hint="自动识别里侧筛选、表示形式限制及盖放回合发动权限。适用范围在处理时检查。"),
     Block("register_player", "stmt", "登记效果", "让玩家适用效果",
-          [("player", "谁", "choice", WHO), ("code", "效果代码", "code", None), ("reset", "期限", "choice", PLAYER_RESETS)],
+          [("player", "谁", "choice", WHO), ("code", "效果代码", "code", None), ("reset", "期限", "choice", PLAYER_RESETS),
+           ("absolute", "选择基准", "choice", [("", "相对控制者"), ("yes", "固定在登记时选择的一方")])],
           [("value", "数值（不需要可以空着）", "number", 1), ("filter", "只针对这样的卡（不需要可以空着）", "filter", 0),
            ("value_cards", "数值：只对这样的卡成立（可以空着）", "filter", 0)],
           show=lambda n: "让%s适用效果：%s（%s）" % (_opt(WHO, n["player"]), code_zh(n["code"]), _opt(PLAYER_RESETS, n["reset"])),
           hint="自肃、封锁对手：EFFECT_TYPE_FIELD + EFFECT_FLAG_PLAYER_TARGET（「不能特殊召唤」「不能发动」……）"),
     Block("register_zone", "stmt", "登记效果", "让一片区域的卡适用效果",
           [("who", "谁的", "choice", WHO), ("where", "哪里", "multi", FIELD_ZONES), ("code", "效果代码", "code", None),
-           ("reset", "期限", "choice", PLAYER_RESETS)],
+           ("face", "适用范围", "choice", REGISTER_FACE),
+           ("reset", "期限", "choice", PLAYER_RESETS),
+           ("absolute", "选择基准", "choice", [("", "相对控制者"), ("yes", "固定在登记时选择的一方")])],
           [("value", "数值（不需要可以空着）", "number", 1), ("filter", "只对这样的卡（不需要可以空着）", "filter", 0),
            ("value_cards", "数值：只对这样的卡成立（可以空着）", "filter", 0)],
           show=lambda n: "让%s%s的卡适用效果：%s（%s）" % (_opt(WHO, n["who"]), _opt(FIELD_ZONES, n["where"]),
@@ -691,6 +562,10 @@ _add(
 
 # ---------------------------------------------------------------- 卡片条件
 _add(
+    Block("f_lua", "filter", "卡片条件", "自定义 Lua 筛选表达式",
+          [("zh", "中文限定词", "text", ""), ("lua", "判断式（c 是候选卡，e 是效果，tp 是玩家）", "lua", "")],
+          show=lambda n: "Lua 筛选：" + (n.get("zh") or n.get("lua") or "待填写"),
+          hint="只填一个判断，例如 c:IsType(TYPE_MONSTER) and c:GetAttack() >= 1500。素材筛选只用 c。"),
     Block("f_kind", "filter", "卡片条件", "卡种", [("kind", "卡种", "multi", KINDS)],
           show=lambda n: "是%s" % _opt(KINDS, n["kind"])),
     Block("f_subtype", "filter", "卡片条件", "种类", [("subtype", "种类", "multi", SUBTYPES)],
@@ -779,7 +654,7 @@ _add(
     Block("f_by_proc", "filter", "卡片条件", "用这张卡的召唤手续出场的", hint="「这个方法召唤的场合」"),
     Block("f_by_player", "filter", "卡片条件", "被谁的效果", [("who", "谁的", "choice", PLAYERS)],
           show=lambda n: "是被%s移动的" % _opt(PLAYERS, n["who"]), hint="GetReasonPlayer：「被对方破坏的」"),
-    Block("f_reason", "filter", "卡片条件", "原因", [("reason", "因为", "multi", REASONS)],
+    Block("f_reason", "filter", "卡片条件", "原因", [("reason", "因为", "multi", REASONS), ("match", "判断方式", "choice", REASON_MATCH)],
           show=lambda n: "原因是%s" % _opt(REASONS, n["reason"]), hint="IsReason"),
     Block("f_not", "filter", "卡片条件", "不是……", slots=[("filter", "这样的卡", "filter", 0)], show=lambda n: "不是以下的卡"),
 )
@@ -839,6 +714,10 @@ _add(
     Block("as_backrow", "cond", "条件", "这张怪兽在后场当作永续魔法或陷阱",
           [("kind", "当作", "choice", BACKROW_TYPES)], show=lambda n: "这张卡当作" + _opt(BACKROW_TYPES, n["kind"]),
           hint="接到发动条件或永续效果的条件，同时把该效果的位置选为魔法与陷阱区域。"),
+    Block("lua_condition", "cond", "条件", "自定义 Lua 条件",
+          [("zh", "中文条件", "text", ""), ("lua", "判断式（c 是本卡，e 是效果，tp 是玩家）", "lua", "")],
+          show=lambda n: "Lua 条件：" + (n.get("zh") or n.get("lua") or "待填写"),
+          hint="只填一个判断，例如 Duel.GetLP(tp) <= 4000。会发动的效果还可用 eg、ep、ev、re、r、rp。不写 return。"),
     Block("compare", "cond", "条件", "比较", [("op", "比较", "choice", CMPS)],
           [("left", "左边", "number", 1), ("right", "右边", "number", 1)],
           show=lambda n: "比较：左边 %s 右边" % _opt(CMPS, n["op"])),
@@ -857,6 +736,7 @@ _add(
     Block("can_enter_bp", "cond", "条件", "这个回合还能进行战斗阶段", hint="Duel.IsAbleToEnterBP"),
     Block("can_normal_draw", "cond", "条件", "自己这个回合能进行通常抽卡", hint="aux.IsPlayerCanNormalDraw"),
     Block("this_battled", "cond", "条件", "这张卡这个回合进行过战斗", hint="GetBattledGroupCount()>0"),
+    Block("this_attacker", "cond", "条件", "攻击者是这张卡", hint="配合「攻击宣言」，只认本卡，不含场上其他同名卡。"),
     Block("this_attacked", "cond", "条件", "这张卡这个回合攻击过", hint="GetAttackAnnouncedCount()>0"),
     Block("gemini_state", "cond", "条件", "这张卡是再度召唤的状态", hint="aux.IsDualState：二重怪兽的效果都要放这个条件"),
     Block("union_state", "cond", "条件", "这张卡当作装备卡装备中", hint="aux.IsUnionState：同盟怪兽装备时的效果"),
@@ -911,7 +791,7 @@ _add(
           [("code", "场地卡号", "int", 0), ("name", "场地卡名（读句子用）", "text", ""), ("who", "哪一方", "choice", ANY_PLAYER)],
           show=lambda n: "场地「%s」适用中" % (n.get("name") or n["code"]), hint="Duel.IsEnvironment，也识别视为该场地卡的效果"),
     Block("event_reason", "cond", "条件", "本次事件发生的原因",
-          [("reason", "原因", "multi", REASONS), ("match", "判断方式", "choice", [("any", "含任一所选原因"), ("exact", "与所选原因完全相同")])],
+          [("reason", "原因", "multi", REASONS), ("match", "判断方式", "choice", REASON_MATCH)],
           show=lambda n: "事件原因%s「%s」" % ("等于" if n.get("match") == "exact" else "包含", _opt(REASONS, n["reason"])),
           hint="检查这次事件传入的原因 r。要检查某张卡自身的原因，用卡片条件「原因」"),
     Block("chain_location", "cond", "条件", "响应的效果在哪里发动", [("where", "发动区域", "multi", CARD_LOCATIONS)],
@@ -948,6 +828,7 @@ _add(
     Block("effect_instances", "number", "数值", "卡片受到指定效果影响的数量", [("code", "效果代码", "code", "")],
           [("card", "哪张卡（默认这张卡）", "cards", 1)], hint="GetEffectCount"),
 )
+_add(*mechanisms.definitions())
 _add(*script_palette.definitions(Block))
 
 CATEGORY_ORDER = ["效果", "动作", "登记效果", "控制", "卡片", "卡片条件", "数值", "条件", *script_palette.CATEGORIES]

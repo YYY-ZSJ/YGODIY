@@ -8,6 +8,8 @@ model 是 {"schema": "ygodiy-blocks/0.3", "card": {code, name, kind, subtypes}, 
 """
 
 SCHEMA = "ygodiy-blocks/0.3"
+LUA_PREDICATES = ("lua_condition", "f_lua")
+CUSTOM_BLOCKS = ("raw", "custom_effect", *LUA_PREDICATES)
 
 
 def is_blocks(model):
@@ -35,12 +37,16 @@ def type_bits(model):
 
 
 def build(model, counter_names=None):
-    from .compile import check, compile_full, walk
+    from .compile import Compiler, check, walk
     from .read import read_full
     issues = [("error", "积木", p) for p in check(model)]
-    if any(b["block"] in ("raw", "custom_effect") for b in walk(model.get("effects", []))):
-        issues.append(("warning", "积木", "AI 自定义 Lua · 未经积木校验：只做了安全检查，请在沙盒里测试"))
-    lua, strings = compile_full(model)
+    custom = {b["block"] for b in walk(model.get("effects", [])) if b["block"] in CUSTOM_BLOCKS}
+    if custom.difference(LUA_PREDICATES):
+        issues.append(("warning", "积木", "自定义 Lua 只做了基础检查，请在沙盒里测试"))
+    if custom.intersection(LUA_PREDICATES):
+        issues.append(("warning", "积木", "含自定义 Lua 判断，请核对中文写法并测试条件成立和不成立的情景"))
+    compiler = Compiler(model)
+    lua = compiler.compile()
     desc, pdesc = read_full(model, counter_names)
     if (model.get("card") or {}).get("kind") in ("spell", "trap") and not any(
             e.get("block") == "ls_program" for e in model.get("effects", [])):     # 完整脚本自带标记
@@ -48,4 +54,5 @@ def build(model, counter_names=None):
             if word in desc:
                 lua += "s.has_text_type=%s\n" % constant
                 break
-    return {"lua": lua, "desc": desc, "pdesc": pdesc, "strings": strings, "issues": issues}
+    return {"lua": lua, "desc": desc, "pdesc": pdesc, "strings": compiler.strings,
+            "effect_numbers": compiler.effect_numbers, "issues": issues}

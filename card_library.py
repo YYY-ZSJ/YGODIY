@@ -1,7 +1,4 @@
-"""本地离线卡库：加载与索引、按条件搜索、本地优先的卡片资料 / 卡图 / 随机一卡。
-
-由补丁分片 p01、p02、p03、p13 整理而来。
-"""
+"""本地离线卡库的卡片索引、搜索、卡片资料与卡图。"""
 
 import json
 import os
@@ -12,15 +9,14 @@ from PIL import Image
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QPixmap
 
+from runtime_paths import artwork_path as _local_image_path
+from runtime_paths import library_dir as _library_dir
+from ygopack import cardinfo
+
 from common import (
     _ABILITY_FILTERS,
-    _ATTRIBUTES,
     _CARD_TYPE_FILTERS,
-    _LINK_MARKERS,
-    _MAIN_TYPES,
-    _RACES,
     _SPELL_TRAP_FILTERS,
-    _app_dir,
     _freeze_cache_value,
 )
 
@@ -33,9 +29,7 @@ _SEARCH_RESULT_CACHE = {}
 _SEARCH_RESULT_CACHE_LIMIT = 8
 _PACKS_BY_ID = None
 _PACKS_BY_ID_FOLDED = None
-_LOCAL_IMAGE_PATHS = {}
 
-_IMAGE_SUFFIXES = (".png", ".jpg", ".webp")
 
 _CARD_NAME_KEYS = (
     "sc_name",
@@ -49,10 +43,6 @@ _CARD_NAME_KEYS = (
 
 _SPELL_TRAP_SUBTYPE_MASK = 0x80 | 0x10000 | 0x20000 | 0x40000 | 0x80000 | 0x100000
 _CARD_TYPE_MASKS = dict(_CARD_TYPE_FILTERS)
-
-
-def _library_dir():
-    return os.path.join(_app_dir(), "离线卡库")
 
 
 def _load_cards():
@@ -71,7 +61,7 @@ def _load_cards():
             by_id = {}
             for card in cards.values():
                 card_id = card.get("id")
-                if isinstance(card_id, int) and card_id > 0:
+                if type(card_id) is int and card_id > 0:
                     by_id[str(card_id)] = card
             _CARDS_BY_ID = by_id
             _CARD_IDS = tuple(int(card_id) for card_id in by_id)
@@ -309,103 +299,52 @@ def _search_cards(advanced_filters=None, legacy_query=""):
     return results
 
 
-def _local_image_path(card_pass):
-    key = str(card_pass).lstrip("0")
-    cached = _LOCAL_IMAGE_PATHS.get(key)
-    if cached and os.path.exists(cached):
-        return cached
-
-    image_dir = os.path.join(_library_dir(), "卡图")
-    candidates = dict.fromkeys((str(card_pass), key, key.zfill(8)))
-    for candidate in candidates:
-        if not candidate:
-            continue
-        for suffix in _IMAGE_SUFFIXES:
-            image_path = os.path.join(image_dir, candidate + suffix)
-            if os.path.exists(image_path):
-                _LOCAL_IMAGE_PATHS[key] = image_path
-                return image_path
-    return None
-
-
-def _apply_detail_types(fetcher, type_text):
-    first_line = type_text.splitlines()[0] if type_text else ""
-    left = first_line.find("[")
-    right = first_line.find("]")
-    if left < 0 or right <= left:
-        return
-
-    detail_types = first_line[left + 1 : right].split("|")
-    if not detail_types:
-        return
-
-    fetcher.card_type = detail_types[0] + "卡"
-    if fetcher.card_type in ("魔法卡", "陷阱卡"):
-        fetcher.MT_type = detail_types[1] if len(detail_types) > 1 else "通常"
-        return
-
-    extras = []
-    for detail in detail_types[1:]:
-        if detail == "效果":
-            continue
-        if detail in _MAIN_TYPES:
-            fetcher.call_way = detail
-        else:
-            extras.append(detail)
-    if not fetcher.call_way:
-        fetcher.call_way = "效果"
-    if "效果" in detail_types and "通常" in detail_types:
-        extras.append("通常")
-    fetcher.extra1 = extras[0] if extras else ""
-    fetcher.extra2 = extras[1] if len(extras) > 1 else ""
+def offline_card_data(card):
+    """按数据库类型位读取卡片。与导入 cdb 共用召唤方式、附加栏和箭头的顺序。"""
+    card_id = str(card["id"]).zfill(8)
+    raw = card.get("data") or {}
+    text = card.get("text") or {}
+    rec = {key: raw.get(key) or 0 for key in ("type", "race", "attribute", "level", "atk", "def")}
+    rec.update(code=card_id, name=_card_display_name(card).replace("·", "・"))
+    data = cardinfo.to_ygodiy(rec)
+    original = cardinfo.original_cdb_fields(rec, data, has_effects=False)
+    if original:
+        data["cdb_original"] = original
+    data.update(effect_text=text.get("desc") or "", lb_text=text.get("pdesc") or "", cardpack=_pack_for(card_id))
+    level = rec["level"] & 0xff
+    data.update(level=level, rank=level)
+    data.setdefault("lb_level", "")
+    data.setdefault("link_status", [False] * len(cardinfo.LINK_MARKERS))
+    if rec["type"] & cardinfo.TYPE_LINK:
+        data["DEF"] = "-"
+    return data
 
 
 def _apply_local_info(fetcher):
     if fetcher.language != "简体中文":
         return False
-
     card = _card_for(fetcher.card_pass)
     if not card:
         return False
 
-    text = card.get("text") or {}
-    data = card.get("data") or {}
-    type_text = text.get("types") or ""
-    _apply_detail_types(fetcher, type_text)
-
-    fetcher.card_name = (
-        card.get("sc_name")
-        or card.get("cn_name")
-        or card.get("md_name")
-        or card.get("jp_name")
-        or ""
-    ).replace("·", "・")
-    fetcher.effect_text = text.get("desc") or ""
-    fetcher.lb_text = text.get("pdesc") or ""
-    fetcher.card_pack = _pack_for(fetcher.card_pass)
-    fetcher.race = _RACES.get(data.get("race"), "")
-    fetcher.attribute = _ATTRIBUTES.get(data.get("attribute"), "")
-
-    atk = data.get("atk")
-    defense = data.get("def")
-    fetcher.atk_num = str(atk) if isinstance(atk, int) and atk >= 0 else "?"
-
-    raw_level = data.get("level")
-    raw_level = raw_level if isinstance(raw_level, int) else 0
-    fetcher.level = raw_level & 255
-    fetcher.lb_level = str((raw_level >> 24) & 255) if fetcher.extra1 == "灵摆" else ""
-
-    if fetcher.call_way == "连接":
-        marker_bits = defense if isinstance(defense, int) else 0
-        fetcher.def_num = "-"
-        fetcher.link_arrow_status = [
-            bool(marker_bits & marker) for marker in _LINK_MARKERS
-        ]
-    else:
-        fetcher.def_num = (
-            str(defense) if isinstance(defense, int) and defense >= 0 else "?"
-        )
-
+    data = offline_card_data(card)
+    fetcher.cdb_original = data.get("cdb_original")
+    fetcher.card_name = data["name"]
+    fetcher.card_type = cardinfo.CARD_TYPES[data["card_type"]]
+    fetcher.MT_type = cardinfo.MT_TYPES[data.get("mt_type", 0)]
+    fetcher.effect_text = data["effect_text"]
+    fetcher.lb_text = data["lb_text"]
+    fetcher.card_pack = data["cardpack"]
+    fetcher.level = data["level"]
+    fetcher.lb_level = data["lb_level"]
+    fetcher.link_arrow_status = data["link_status"]
+    if fetcher.card_type == "怪兽卡":
+        fetcher.call_way = cardinfo.CALL_WAYS[data["call_way"]]
+        fetcher.extra1 = cardinfo.EXTRAS[data["extra1"]]
+        fetcher.extra2 = cardinfo.EXTRAS[data["extra2"]]
+        fetcher.race = cardinfo.RACES[data["race"]]
+        fetcher.attribute = data["attribute"]
+        fetcher.atk_num, fetcher.def_num = data["ATK"], data["DEF"]
     fetcher.valid = True
     return True
 

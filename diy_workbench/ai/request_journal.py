@@ -31,7 +31,7 @@ class RequestJournal:
         record = dict(record, state="complete" if info and info.get("completed") else "interrupted",
                       reason=reason, finished_at=datetime.now(timezone.utc).isoformat())
         if info is not None:
-            keys = ("model", "actual_model", "purpose", "usage", "usage_known", "cost", "rates", "completed", "truncated", "error_type", "at", "finished_at", "request_id")
+            keys = ("model", "actual_model", "purpose", "stage", "usage", "usage_known", "cost", "rates", "task_cost", "completed", "truncated", "error_type", "at", "finished_at", "request_id")
             record["info"] = {key: info[key] for key in keys if key in info}
         try:
             write_json(self.root / (record["request_id"] + ".json"), record)
@@ -39,6 +39,18 @@ class RequestJournal:
             return False
         self.current = record
         return True
+
+
+def sync_budget(message, info):
+    """让断点包含最近已计费的请求，即使程序在下一次工具调用前关闭。"""
+    saved = message.get("checkpoint") or message.get("continuation")
+    if not saved:
+        return
+    pending = saved["pending"]
+    if info.get("task_cost"):
+        pending["budget"] = dict(info["task_cost"])
+    elif not info.get("usage_known"):
+        pending.setdefault("budget", {})["unknown"] = True
 
 
 def recover(record, root):
@@ -55,10 +67,11 @@ def recover(record, root):
             item.update(state="interrupted", reason="程序未正常结束，具体退出原因未记录。")
             write_json(path, item)
         info = item.get("info") or {"model": item.get("service", {}).get("model"), "at": item.get("at"),
-            "usage_known": False, "completed": False, "interrupted": True,
+            "usage_known": False, "completed": False, "interrupted": True, "stage": "中断请求",
             "usage": {"input_tokens": 0, "output_tokens": 0, "input_known": False, "output_known": False,
                       "cache_known": False, "cache_read_tokens": None, "uncached_input_tokens": None, "cache_write_tokens": None}}
         info = dict(info, request_id=uid)
+        sync_budget(message, info)
         record["requests"] = record.get("requests", []) + [info]
         record["usage"] = accumulate(record.get("usage"), info["usage"], info.get("cost"))
         message["usage"] = accumulate(message.get("usage"), info["usage"], info.get("cost"))
