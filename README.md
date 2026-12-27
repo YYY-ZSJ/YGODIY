@@ -8,34 +8,27 @@
 </p>
 
 <p align="center">
-  <a href="#下载与安装"><strong>下载 4.5</strong></a> ·
+  <a href="https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.7.0/YGODIY-4.7.0-Windows-x64-Setup.exe"><strong>下载 Windows 4.7.0</strong></a> ·
+  <a href="#下载与安装">离线版与便携版</a> ·
   <a href="https://github.com/YYY-ZSJ/YGODIY/releases/tag/android-v1.0.0">安卓版</a> ·
   <a href="docs/快速上手.md">图文教程</a> ·
-  <a href="docs/更新记录.md">更新记录</a>
+  <a href="docs/更新记录.md">更新记录</a> ·
+  <a href="https://afdian.com/a/yyyzsj"><strong>♡ 支持作者</strong></a>
 </p>
 
-<p align="center">
-  <img src="docs/images/ocg.webp" width="29%" alt="巡星龙的 OCG 效果怪兽卡面"> &nbsp;
-  <img src="docs/images/rush.webp" width="29%" alt="巡星龙的超速决斗卡面"> &nbsp;
-  <img src="docs/images/manga.webp" width="29%" alt="巡星龙的黑白漫画卡面">
-</p>
-
-<p align="center">
-  巡星龙 · OCG/TCG、超速决斗、漫画卡<br>
-  <a href="https://github.com/YYY-ZSJ/YGODIY/raw/refs/heads/main/docs/examples/star-dragon.ydiy"><strong>下载可编辑的「巡星龙」工程</strong></a>
-</p>
+**4.7.0 打开就能改卡。** 左侧选卡，中间看实时预览，右侧改卡名、属性和卡文。点「用积木写效果」可以从示例开始，点「测试这张卡」看它在对局中做了什么。[四套界面主题](docs/4.7.0桌面界面.md#四套主题)随时可换，导出的卡图保持原色。
 
 ## 下载与安装
 
-第一次使用，推荐下载 [**Windows 64 位安装向导**](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY-4.5-Windows-x64-Setup.exe)。安装时自动下载高清图库，完整安装后可离线使用 14,401 张卡图。
+**第一次使用，推荐 [Windows 64 位安装向导](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.7.0/YGODIY-4.7.0-Windows-x64-Setup.exe)。** 向导会下载高清图库。完整安装后，14,401 张卡图可离线使用。升级前请先[备份并迁移旧工程](docs/快速上手.md#安装与迁移)。
 
-| 版本 | 下载与使用 |
+| 使用方式 | 下载与操作 |
 | --- | --- |
-| 离线版 | 下载 [分卷一](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY_4.5-Full.7z.001) 和 [分卷二](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY_4.5-Full.7z.002)，放在同一文件夹。用 7-Zip 解压 `.001`，运行 `YGODIY_4.5.exe` |
-| 便携版 | 解压 [主程序](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY-4.5-Windows-x64.zip)，再把 [图库](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY-4.5-HD-Art.zip) 解压到 `YGODIY.exe` 所在目录 |
-| Android | [下载横屏版 APK](https://github.com/YYY-ZSJ/YGODIY/releases/download/android-v1.0.0/YGODIY-Android-1.0.0.apk) · Android 10 及以上，可离线制卡、拼中文积木、交换工程 |
+| 完全离线安装 | 下载 [分卷一](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.7.0/YGODIY_4.7.0-Full.7z.001) 和 [分卷二](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.7.0/YGODIY_4.7.0-Full.7z.002) 放在一起，用 7-Zip 解压 `.001`，运行 `YGODIY_4.7.0.exe`。可核对[分卷和安装包的 SHA-256](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.7.0/YGODIY_4.7.0-Full.sha256) |
+| 免安装 | 解压 [便携主程序](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.7.0/YGODIY-4.7.0-Windows-x64.zip)，再把 [高清图库](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.7.0/YGODIY-4.7.0-HD-Art.zip) 解压到 `YGODIY.exe` 所在目录。保留整个目录 |
+| 安卓横屏版 1.0.0 | [下载 APK](https://github.com/YYY-ZSJ/YGODIY/releases/download/android-v1.0.0/YGODIY-Android-1.0.0.apk) · Android 10 及以上，可离线制卡、拼中文积木、交换工程 |
 
-[全部文件与校验值](https://github.com/YYY-ZSJ/YGODIY/releases/tag/v4.5) · [安装与旧版迁移](docs/快速上手.md#安装与迁移) · [示例包](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.5/YGODIY-4.5-Examples.zip)（37 张卡、129 个情景，附复验工具）
+[4.7.0 完整发行页与校验值](https://github.com/YYY-ZSJ/YGODIY/releases/tag/v4.7.0) · [下载四个练习工程](https://github.com/YYY-ZSJ/YGODIY/releases/download/v4.7.0/YGODIY-4.7.0-Examples.zip) · [桌面界面与操作位置](docs/4.7.0桌面界面.md) · [积木入门](docs/4.6.2积木入门.md) · [积木与伊格尼斯](docs/4.6使用手册.md)
 
 <details>
 <summary><strong>在手机上制卡 · 安卓横屏版预览</strong></summary>
@@ -48,21 +41,32 @@
 
 ## 试做一张巡星龙
 
-在桌面版选择 **DIY 工作台 → 卡包 → 导入卡片或卡包…**，打开 [star-dragon.ydiy](https://github.com/YYY-ZSJ/YGODIY/raw/refs/heads/main/docs/examples/star-dragon.ydiy)。在「星轨」卡包里选中「巡星龙」，跟着下面的步骤试一遍。
+<p align="center">
+  <img src="docs/images/ocg.webp" width="29%" alt="巡星龙的 OCG 效果怪兽卡面"> &nbsp;
+  <img src="docs/images/rush.webp" width="29%" alt="巡星龙的超速决斗卡面"> &nbsp;
+  <img src="docs/images/manga.webp" width="29%" alt="巡星龙的黑白漫画卡面">
+</p>
+
+<p align="center">
+  巡星龙 · OCG/TCG、超速决斗、漫画卡<br>
+  <a href="https://github.com/YYY-ZSJ/YGODIY/raw/refs/heads/main/docs/examples/star-dragon.ydiy"><strong>下载可编辑的「巡星龙」工程</strong></a>
+</p>
+
+在桌面版选择 **卡包管理 → 导入工程**，打开 [star-dragon.ydiy](https://github.com/YYY-ZSJ/YGODIY/raw/refs/heads/main/docs/examples/star-dragon.ydiy)。在「星轨」卡包里选中「巡星龙」，跟着下面的步骤试一遍。
 
 ### 设计卡面
 
-切到 **OCG/TCG**，在右侧换图、改名或调整属性，左侧会同步预览。还可以制作灵摆卡、连接卡、旧版卡、场地中心卡和卡背，调整超框、罕贵度与水印。导出图片时可选 3 mm 印刷出血和裁切标记。
+点 **卡面设计**，在预览上方选择 **OCG / TCG**。在右侧改名、调整属性，在预览下方点 **更换卡图**。还可以制作灵摆卡、连接卡、旧版卡、场地中心卡和卡背，调整超框、罕贵度与水印。导出图片时可选 3 mm 印刷出血和裁切标记。
 
-![桌面制卡界面，左侧管理卡包和卡片，中间预览巡星龙，右侧编辑卡图、属性和效果文字](docs/images/editor.webp)
+![桌面制卡界面，左侧管理卡包和卡片，中间预览巡星龙，右侧编辑卡图、属性和效果文字](docs/images/desktop-470.png)
 
 ### 用积木写效果
 
 > ①：这张卡攻击宣言时发动。自己从卡组抽1张。
 
-在 **DIY 工作台 → 效果** 打开「专注模式」。选「攻击宣言」作时机，在发动条件里加上 **攻击者是这张卡**，再把「抽卡」放入处理槽。选中「自己抽 1 张卡」就能在右栏改张数。
+从顶部打开 **制作效果**。默认三栏并排，点「显示预览」可以边改边看卡面。选「攻击宣言」作时机，在发动条件里加上 **攻击者是这张卡**，再把「抽卡」放入处理槽。选中「自己抽 1 张卡」就能在右栏改张数。
 
-![积木编辑器，左栏选抽卡，中栏检查攻击者是这张卡，右栏设置抽卡玩家和张数](docs/images/blocks.png)
+![积木编辑器，左栏选抽卡，中栏检查攻击者是这张卡，右栏设置抽卡玩家和张数](docs/images/blocks-470.png)
 
 <details>
 <summary><strong>查看这段积木生成的 Lua 和接口手册</strong></summary>
@@ -75,22 +79,27 @@
 
 </details>
 
-### 让伊格尼斯帮你检查
+### 测试这张卡
 
-打开顶栏的 **伊格尼斯**，核对附带的卡名。勾选「仅分析」可以先查卡文和脚本。取消勾选后，才能让助手修改积木或运行情景。你可以比较候选版本，再决定是否应用。
+**换一只怪兽攻击，还会抽卡吗？** 在「制作效果」点 **测试这张卡**。本页的 `star-dragon.ydiy` 带有两个情景。巡星龙攻击时抽 1 张，另一只怪兽攻击时，巡星龙的效果没有发动。
 
 <p align="center">
-  <img src="docs/images/analysis.png" width="365" alt="伊格尼斯仅分析模式，示例提问要求找出攻击条件并设计对照情景">
-  <img src="docs/images/report.png" width="365" alt="另行运行的沙盒实测结果，巡星龙攻击和其他怪兽攻击两项均通过">
+  <img src="docs/images/test-470.png" width="620" alt="巡星龙的效果测试报告，本卡攻击和其他怪兽攻击两项实测均通过">
 </p>
 
-**换一只怪兽攻击，还会抽卡吗？** 上图是提问示例和单独运行的沙盒实测结果。巡星龙攻击时抽 1 张，换成另一只怪兽攻击时抽 0 张。工程自带这两个情景，改完效果可以再试一次。
+对局测试需要本机 Windows 版 MDPro3。报告会区分通过、不符和暂时无法验证。打开「查看详细对局」可继续布场、回放或检查整包。[一键试卡](docs/4.6.1一键试卡.md) · [如何看测试结果](sandbox/README.md#45-的两类结论)
 
-对局测试需要 Windows 版 MDPro3。伊格尼斯需自行配置支持工具调用的模型，云端服务会收到相关卡片资料和对话，可能产生费用。[伊格尼斯使用说明](diy_workbench/ai/README.md) · [如何看测试结果](sandbox/README.md#45-的两类结论)
+### 让伊格尼斯帮你检查
+
+打开顶栏的 **伊格尼斯**，核对附带的卡名。勾选「仅分析」可以先查卡文和脚本。需要它修改积木或运行情景时，取消「仅分析」，保持「自动应用」关闭，比较候选版本后再决定是否应用。
+
+![霓虹决斗主题下的积木编辑器与伊格尼斯面板](docs/images/ignis-470.png)
+
+卡面制作、积木练习和一键试卡都不需要模型。使用伊格尼斯时，需自行配置支持工具调用的模型。云端服务会收到相关卡片资料和对话，可能产生费用。[伊格尼斯使用说明](diy_workbench/ai/README.md)
 
 ### 分享或试牌
 
-在 **卡包** 页检查编号、字段和指示物，再选「导出并装进 MDPro3」。想把文件发给朋友，可以按用途选择格式。
+在 **卡包管理** 检查编号、字段和指示物，再选「导出并安装到 MDPro3」。想把文件发给朋友，可以按用途选择格式。
 
 | 想做什么 | 导出格式 |
 | --- | --- |
@@ -100,7 +109,7 @@
 
 ## 学习与开发
 
-第一次写效果，可以从顶部的 **积木入门 → 练习桌** 开始。离线手册包含 14 节入门课程、21 节决斗规则、7 道独立练习，以及 12 类、375 种积木的逐块用法。
+第一次写效果，可以从顶部的 **积木入门 → 学习路线** 开始。离线手册包含 19 节入门课程、21 节决斗规则、11 道独立练习，以及 12 类、378 种积木的逐块用法。
 
 - **玩家**　[第一道抽卡练习](docs/快速上手.md#第一次拼积木) · [卡包与导出](docs/快速上手.md#导出与分享) · [反馈问题](https://github.com/YYY-ZSJ/YGODIY/issues)
 - **开发者**　[从源码运行与构建（含 macOS）](docs/构建说明.md) · [源码结构](docs/源码说明.md) · [积木](blocks/README.md) · [沙盒](sandbox/README.md) · [卡包](ygopack/README.md)

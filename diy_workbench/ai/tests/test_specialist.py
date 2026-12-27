@@ -4,6 +4,7 @@ from unittest.mock import patch
 from blocks import SCHEMA
 from blocks.catalog import new
 from sandbox.effect_requirements import analyze
+from sandbox.test_data import validate
 from ..examples import cards
 from .support import AgentCase, draw
 
@@ -109,5 +110,10 @@ class Specialist(AgentCase):
             self.plan.cards["A"].update(doc)
             for n in {s["effect"] for s in row["scenes"]}:
                 scenes = self.call("suggest_scenarios", effect=n)["scenarios"]
-                self.assertEqual(len(scenes), sum(s["effect"] == n for s in row["scenes"]))
+                originals = [s for s in row["scenes"] if s["effect"] == n]
+                extra = int(row["id"] in ("12580477", "32807846") and n == 1)
+                self.assertEqual(len(scenes), len(originals) + extra)
+                for scene, original in zip(scenes, originals):
+                    restored = dict(original, id=scene["id"], basis=scene["basis"])
+                    self.assertEqual(scene, validate(restored, doc["data"]["effect_text"]))
                 self.assertTrue(all(s["basis"] in doc["data"]["effect_text"] for s in scenes))

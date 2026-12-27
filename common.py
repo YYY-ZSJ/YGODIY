@@ -3,7 +3,6 @@
 import copy
 import io
 import os
-import sys
 from runtime_paths import app_dir as _app_dir
 from ygopack.cardinfo import ATTRIBUTE_BITS, LINK_MARKERS, RACE_BITS, RACES
 
@@ -531,7 +530,7 @@ def _install_symbol_bar(panel, effect_name, extra_names):
     if panel is None or getattr(panel, "_symbol_bar", None) is not None:
         return
     effect = getattr(panel, effect_name, None)
-    found = _symbol_layout_of(panel.layout(), effect) if effect is not None else None
+    found = _symbol_layout_of(effect.parentWidget().layout(), effect) if effect is not None else None
     if found is None:
         _tab_log("特殊符号按钮：找不到 %s 的效果文本框" % type(panel).__name__)
         return

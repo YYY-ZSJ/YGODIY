@@ -1,7 +1,7 @@
 """原生 Qt 聊天侧栏：服务栏、气泡、欢迎示例及框内发送/停止。"""
 
 from PyQt5.QtCore import QSignalBlocker, Qt, pyqtSignal
-from PyQt5.QtGui import QFontMetrics
+from PyQt5.QtGui import QFontMetrics, QTextCursor
 from PyQt5.QtWidgets import (
     QComboBox,
     QFrame, QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QPushButton, QSizePolicy,
@@ -47,6 +47,7 @@ class AssistantPanel(QWidget):
     restore_requested = pyqtSignal(str)
     retry_requested = pyqtSignal(str)
     input_changed = pyqtSignal(str)
+    clear_focus_requested = pyqtSignal()
     auto_apply_changed = pyqtSignal(bool)
     analysis_changed = pyqtSignal(bool)
     memory_requested = pyqtSignal()
@@ -71,10 +72,7 @@ class AssistantPanel(QWidget):
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setObjectName("ai_panel")
         self.setMinimumWidth(320)
-        self.setStyleSheet("QWidget{font-family:'%s';}" % self.font().family() +
-                          "QWidget#ai_panel{background:#f7f9fc;color:#25334b;}"
-                          "QToolButton{border:0;border-radius:6px;padding:5px;color:#536681;}"
-                          "QToolButton:hover{background:#e9eef7;}")
+        self.setStyleSheet("QWidget{font-family:'%s';}" % self.font().family())
         self._busy, self._balance_text, self._balance_notice, self._balance_pending = False, None, "", False
         self._usage, self._service_text = {}, "选择服务和模型"
         self._record = None
@@ -96,7 +94,7 @@ class AssistantPanel(QWidget):
         self.service_button.clicked.connect(self.settings_requested.emit)
         heading.addWidget(self.service_button, 1)
         self.balance = QLabel("")
-        self.balance.setStyleSheet("color:#718198;font-size:11px;")
+        self.balance.setObjectName("aiCaption")
         heading.addWidget(self.balance)
         self.new_button = self._icon_button("new", "新对话")
         self.new_button.clicked.connect(self.new_requested.emit)
@@ -123,20 +121,30 @@ class AssistantPanel(QWidget):
         self.welcome = QWidget()
         welcome = QVBoxLayout(self.welcome)
         welcome.addStretch(1)
-        title = QLabel("一起设计你的下一张卡")
+        from desktop.icons import decorate
+        from desktop.ornament import Ignis
+        welcome.addWidget(Ignis())
+        title = QLabel("伊格尼斯可以帮你做什么？")
         title.setWordWrap(True)
-        title.setStyleSheet("font-size:17px;font-weight:600;color:#344967;")
+        title.setAlignment(Qt.AlignCenter)
+        title.setObjectName("aiTitle")
         welcome.addWidget(title)
-        hint = QLabel("聊聊创意，或者从已有的效果文字开始。\n也可以让我切换模式、查阅卡片资料。")
+        hint = QLabel("先选一个起点，改好内容后再发送。")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color:#8995a7;")
+        hint.setAlignment(Qt.AlignCenter)
+        hint.setObjectName("aiHint")
         welcome.addWidget(hint)
+        welcome.addSpacing(9)
         self.examples = []
-        for text in ("帮我设计一张……", "把这段效果改成官方写法", "看看这张卡有没有规则歧义"):
-            button = QPushButton(text)
-            button.setCursor(Qt.PointingHandCursor)
-            button.setStyleSheet("text-align:left;border:1px solid #e2e8f1;border-radius:10px;padding:12px;background:white;color:#61738d;")
-            button.clicked.connect(lambda checked=False, text=text: self._example(text))
+        for glyph, title, prompt in (
+            ("card", "一起设计一张新卡", "帮我设计一张新卡，主题是"),
+            ("blocks", "把卡文拼成效果积木", "请根据当前卡片的效果文字生成可编辑的积木。遇到会改变实际效果的歧义时先问我。"),
+            ("check", "检查这张卡的规则和用词", "请检查当前卡片的规则歧义，指出卡文和效果可能不一致的部分，先不要修改。"),
+        ):
+            button = decorate(QPushButton(title), glyph, size=19)
+            button.setToolTip(prompt)
+            button.setObjectName("aiExample")
+            button.clicked.connect(lambda checked=False, text=prompt: self._example(text))
             self.examples.append(button)
             welcome.addWidget(button)
         welcome.addStretch(2)
@@ -154,7 +162,7 @@ class AssistantPanel(QWidget):
         self.status = QLabel()
         self.status.setAlignment(Qt.AlignCenter)
         self.status.setWordWrap(True)
-        self.status.setStyleSheet("color:#8b96a5;font-size:11px;padding:3px;")
+        self.status.setObjectName("aiStatus")
         root.addWidget(self.status)
 
     def _build_input(self, root):
@@ -162,7 +170,7 @@ class AssistantPanel(QWidget):
         self.card_label = QLabel()
         self.card_label.setWordWrap(True)
         self.card_label.setTextFormat(Qt.PlainText)
-        self.card_label.setStyleSheet("color:#647994;padding:3px;")
+        self.card_label.setObjectName("aiCard")
         attachment.addWidget(self.card_label, 1)
         self.attachment_button = QToolButton()
         self.attachment_button.clicked.connect(lambda: self.attachment_changed.emit(not self._attached))
@@ -177,14 +185,17 @@ class AssistantPanel(QWidget):
         self.analysis.setCheckable(True)
         self.analysis.setCursor(Qt.PointingHandCursor)
         self.analysis.setToolTip("仅读取和分析。禁止修改、切换卡片、执行脚本、写入缺口日志、删除和导出。对话照常保存。")
-        self.analysis.setStyleSheet("QToolButton{border:1px solid #b6cbdb;border-radius:6px;padding:4px 8px;color:#44617b;}"
-                                    "QToolButton:checked{background:#e1f5ef;border-color:#56a18a;color:#17614d;}")
+        self.analysis.setObjectName("aiOption")
         self.analysis.toggled.connect(self._analysis_toggled)
         attachment.addWidget(self.analysis)
         root.addLayout(attachment)
+        self.local_focus = QPushButton()
+        self.local_focus.setObjectName("aiFocus")
+        self.local_focus.clicked.connect(self.clear_focus_requested.emit)
+        self.local_focus.hide()
+        root.addWidget(self.local_focus)
         box = QFrame()
         box.setObjectName("ai_input_box")
-        box.setStyleSheet("QFrame#ai_input_box{background:white;border:1px solid #dce4ef;border-radius:13px;}")
         box_layout = QVBoxLayout(box)
         box_layout.setContentsMargins(10, 8, 8, 8)
         box_layout.setSpacing(3)
@@ -192,7 +203,7 @@ class AssistantPanel(QWidget):
         self.input.setPlaceholderText("描述你想做的卡片……")
         self.input.setMinimumHeight(62)
         self.input.setMaximumHeight(120)
-        self.input.setStyleSheet("QPlainTextEdit{background:transparent;border:0;color:#30405a;padding:0;}")
+        self.input.setObjectName("aiPrompt")
         self.input.textChanged.connect(lambda: self.input_changed.emit(self.input.toPlainText()))
         self.input.submitted.connect(self._primary_action)
         box_layout.addWidget(self.input)
@@ -203,8 +214,7 @@ class AssistantPanel(QWidget):
         self.auto_apply.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
         self.auto_apply.setCursor(Qt.PointingHandCursor)
         self.auto_apply.setToolTip("本次对话自动应用修改（可撤销）；删除、导出、安装和覆盖文件仍逐次确认。")
-        self.auto_apply.setStyleSheet("QToolButton{border:1px solid #dce4ef;border-radius:7px;padding:4px 7px;color:#60728d;}"
-                                     "QToolButton:checked{background:#e3efff;border-color:#6c93da;color:#2455a2;}")
+        self.auto_apply.setObjectName("aiOption")
         self.auto_apply.toggled.connect(self._auto_apply_toggled)
         self._auto_apply_toggled(False)
         bar.addWidget(self.auto_apply)
@@ -222,8 +232,8 @@ class AssistantPanel(QWidget):
         bar.addWidget(self.reasoning)
         self.shortcut_label = QLabel()
         self.shortcut_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.shortcut_label.setStyleSheet("color:#a0aabd;font-size:10px;")
-        bar.addWidget(self.shortcut_label, 1)
+        self.shortcut_label.setObjectName("aiCaption")
+        bar.addStretch()
         self.pause = QToolButton()
         self.pause.setText("暂停")
         self.pause.setToolTip("当前步骤完成后暂停。继续时不重复执行已完成的工具。")
@@ -232,11 +242,11 @@ class AssistantPanel(QWidget):
         bar.addWidget(self.pause)
         self.send_button = QPushButton("发送")
         self.send_button.setCursor(Qt.PointingHandCursor)
-        self.send_button.setStyleSheet("QPushButton{background:#4d76c9;color:white;border:0;border-radius:8px;padding:7px 13px;}"
-                                      "QPushButton:disabled{background:#c3cfdf;}")
+        self.send_button.setObjectName("aiSend")
         self.send_button.clicked.connect(self._primary_action)
         bar.addWidget(self.send_button)
         box_layout.addLayout(bar)
+        box_layout.addWidget(self.shortcut_label)
         root.addWidget(box)
         self.footer = StatusBar()
         self.footer.usage_requested.connect(self.usage_requested.emit)
@@ -265,7 +275,11 @@ class AssistantPanel(QWidget):
             (self.stop_requested if self._busy else self.send_requested).emit()
 
     def _example(self, text):
-        self.input.setPlainText(text)
+        if self.input.toPlainText().strip():
+            self.input.appendPlainText(text)
+        else:
+            self.input.setPlainText(text)
+        self.input.moveCursor(QTextCursor.End)
         self.input.setFocus()
 
     def set_send_mode(self, enter):
@@ -292,6 +306,11 @@ class AssistantPanel(QWidget):
 
     def show_session(self, tab, record):
         self.show_card_name(tab)
+        focus = record.get("block_focus")
+        self.local_focus.setVisible(bool(focus))
+        if focus:
+            self.local_focus.setText(f'{focus["action"]}  ·  {focus["title"][:16]}   ×')
+            self.local_focus.setToolTip("本轮锁定 " + focus["path"] + "。点击清除局部范围。")
         with QSignalBlocker(self.input):
             self.input.setPlainText(record.get("input", ""))
         self.input.setEnabled(True)

@@ -1,0 +1,57 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="260" height="136" viewBox="0 0 260 136">
+  <defs>
+    <linearGradient id="metal" x1="0" y1="0" x2=".65" y2="1">
+      <stop stop-color="#ffffff"/><stop offset=".5" stop-color="#e7eaff"/><stop offset="1" stop-color="#898ce5"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#fff7cc"/><stop offset=".45" stop-color="#ffd778"/><stop offset="1" stop-color="#bb7846"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" y1="0" x2=".3" y2="1">
+      <stop stop-color="#b3ffff"/><stop offset=".4" stop-color="#60dafa"/><stop offset="1" stop-color="#6367df"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#9083ff" stop-opacity=".56"/><stop offset="1" stop-color="#9083ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1=".5" y1="0" x2=".4" y2="1">
+      <stop stop-color="#534690"/><stop offset=".45" stop-color="#222856"/><stop offset="1" stop-color="#423da1"/>
+    </linearGradient>
+    <path id="star" d="M0-9 Q1-1 7 0 Q1 1 0 9 Q-1 1-7 0 Q-1-1 0-9Z"/>
+    <g id="fin" stroke="#4f509b" stroke-width="1.6" stroke-linejoin="round">
+      <path d="M104 91Q72 93 58 55L96 65Z" fill="url(#blue)"/>
+      <path d="M94 87 Q65 79 51 31L102 57 96 67 75 57 99 80Z" fill="url(#metal)"/>
+      <path d="M95 67L67 47 75 60 96 76Z" fill="url(#amber)" stroke-width="1"/>
+      <path d="M105 43 L98 35 93 20 111 35" fill="url(#amber)"/>
+    </g>
+  </defs>
+  <ellipse cx="130" cy="68" rx="126" ry="65" fill="url(#light)"/>
+  <ellipse cx="130" cy="126" rx="30" ry="3" fill="#8378dd" opacity=".22"/>
+  <g fill="none" stroke="#ac98e0">
+    <ellipse cx="130" cy="68" rx="114" ry="32" transform="rotate(-15 130 68)" opacity=".62"/>
+    <ellipse cx="130" cy="68" rx="86" ry="32" transform="rotate(26 130 68)" stroke-dasharray="4 5" opacity=".53"/>
+    <circle cx="130" cy="64" r="54" stroke-width="1.2" opacity=".42"/>
+  </g>
+  <g fill="#ecae43">
+    <use xlink:href="#star" x="33" y="66"/><use xlink:href="#star" x="226" y="59"/>
+    <path d="M129 7Q176 7 176 18T129 29Q84 29 84 18T129 7 M129 10Q89 10 89 18T129 26Q171 26 171 18T129 10" fill-rule="evenodd"/>
+  </g>
+  <g fill="#8b82ed">
+    <use xlink:href="#star" x="62" y="103"/><use xlink:href="#star" x="201" y="26"/>
+    <circle cx="39" cy="39" r="3"/><circle cx="211" cy="95" r="3"/><circle cx="22" cy="98" r="2"/>
+  </g>
+  <use xlink:href="#fin"/><use xlink:href="#fin" transform="translate(260) scale(-1 1)"/>
+  <g stroke="#4a4993" stroke-width="2.1">
+    <path d="M104 80Q105 105 130 117Q155 105 156 80Z" fill="url(#metal)"/>
+    <path d="M122 100L130 111 138 100 130 96Z" fill="url(#blue)"/>
+    <path d="M85 62Q85 27 130 27T175 62Q175 95 130 96T85 62Z" fill="url(#metal)"/>
+    <path d="M95 66Q95 40 130 40T165 66Q165 87 130 87T95 66Z" fill="url(#glass)" stroke="#6d6ae1"/>
+    <path d="M119 32L130 16 141 32 130 46Z" fill="url(#amber)"/>
+    <path d="M125 32L130 23 135 32 130 39Z" fill="#fff9dc" stroke="none"/>
+  </g>
+  <path d="M99 60Q107 38 143 45Q126 61 99 60Z" fill="#ffffff" opacity=".17"/>
+  <g fill="#a9ffff">
+    <rect x="111" y="57" width="8" height="16" rx="4"/>
+    <rect x="141" y="57" width="8" height="16" rx="4"/>
+    <path d="M125 71Q130 77 135 71" fill="none" stroke="#a9ffff" stroke-width="2.2" stroke-linecap="round"/>
+  </g>
+  <g fill="#ffa0cd" opacity=".7"><ellipse cx="107" cy="73" rx="4" ry="2"/><ellipse cx="153" cy="73" rx="4" ry="2"/></g>
+</svg>

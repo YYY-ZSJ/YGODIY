@@ -44,6 +44,7 @@ import os
 import re
 import zipfile
 
+from atomic_file import atomic_output
 from . import cardinfo, cdb
 from .string_names import field_number, normalize_names
 from effect_model.counters import counter_code
@@ -359,8 +360,7 @@ def build_manifest(manifest, base, out_dir, assets_dir=None, known_codes=None, d
     with tempfile.TemporaryDirectory() as tmp:
         cdb_path = os.path.join(tmp, inner + ".cdb")
         cdb.write(cdb_path, records)
-        tmp_out = out + ".tmp"
-        with zipfile.ZipFile(tmp_out, "w", zipfile.ZIP_DEFLATED) as z:
+        with atomic_output(out) as tmp_out, zipfile.ZipFile(tmp_out, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(cdb_path, inner + ".cdb")
             names = ["!setname %s %s" % (k, v) for k, v in setnames.items()]
             names.extend("!counter %s %s" % (code, label) for code, label in counter_names.items())
@@ -378,7 +378,6 @@ def build_manifest(manifest, base, out_dir, assets_dir=None, known_codes=None, d
             marker = "YGODIYProjectId = %s\n" % owner if re.fullmatch("[0-9a-f]{32}", owner) else ""
             z.writestr("corres_srv.ini", "[YGOProExpansionPack]\nFileName = %s.ypk\nPackName = %s\nPackAuthor = %s\n"
                        % (stem, name, manifest.get("author", "")) + marker)
-        os.replace(tmp_out, out)
     return out, report
 
 

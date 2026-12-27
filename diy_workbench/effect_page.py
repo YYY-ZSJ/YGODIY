@@ -3,25 +3,26 @@
 import copy
 
 from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QFont
+from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import (
-    QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
+    QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QPlainTextEdit, QPushButton,
     QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from desktop.icons import decorate
+
 from . import dialogs
 from .block_editor import BlockEditor
+from .result_colors import ResultItem, mark_role, result_label
 
-CHIP = ("QPushButton{background:#f3f8fd;border:1px solid #8fb3d6;border-radius:12px;padding:4px 10px;}"
-        "QPushButton:hover{background:#e1edf9;}")
 # 出场限制（卡上的 summon.restrictions，不编号的一行）
 SUMMON_RESTRICT_LABELS = [("once", "自己对这张卡1回合只能有1次特殊召唤"), ("fusion", "不能作为融合素材"),
                           ("synchro", "不能作为同调素材"), ("xyz", "不能作为超量素材"), ("link", "不能作为连接素材")]
 
 
-def _button(text, style, parent=None):
-    b = QPushButton(text, parent)
-    b.setStyleSheet(style)
+def _chip(text):
+    b = QPushButton(text)
+    b.setObjectName("blockChip")
     b.setCursor(Qt.PointingHandCursor)
     return b
 
@@ -43,6 +44,7 @@ def _clear(layout):
     while layout.count():
         item = layout.takeAt(0)
         if item.widget() is not None:
+            item.widget().hide()
             item.widget().deleteLater()
         elif item.layout() is not None:
             _clear(item.layout())
@@ -67,39 +69,23 @@ class EffectPage(QWidget):
         self.kind = "monster"
         self.setnames = {}
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(14, 12, 14, 10)
         root.setSpacing(8)
-
-        self.summary = QLabel()
-        self.summary.setWordWrap(True)
-        self.summary.setTextFormat(Qt.RichText)
-        edit_card = QPushButton("修改卡面信息")
-        edit_card.clicked.connect(self.edit_card_requested.emit)
-        self.setcode_button = _button("字段：无", CHIP)
+        root.addWidget(self._header())
+        self.tool_row = QHBoxLayout()
+        self.material_box = QWidget()
+        self.material_row = QHBoxLayout(self.material_box)
+        self.material_row.setContentsMargins(0, 0, 0, 0)
+        self.setcode_button = _chip("字段：无")
         self.setcode_button.clicked.connect(self.setcodes_requested.emit)
-        top = QFrame()
-        top.setObjectName("diy_summary")
-        top.setStyleSheet("QFrame#diy_summary{background:#ffffff;border:1px solid #c9c9c9;}")
-        tl = QHBoxLayout(top)
-        tl.setContentsMargins(10, 8, 10, 8)
-        tl.addWidget(self.summary, 1)
-        tl.addWidget(self.setcode_button)
-        tl.addWidget(edit_card)
-        self.focus_button = QPushButton("专注模式")
-        self.focus_button.setCheckable(True)
-        self.focus_button.setToolTip("隐藏卡图，整块地方都给积木编程（再点一次恢复）")
-        self.focus_button.toggled.connect(self._focus_toggled)
-        tl.addWidget(self.focus_button)
-        root.addWidget(top)
+        self.tool_row.addWidget(self.setcode_button)
+        self.tool_row.addWidget(self.material_box)
+        self.tool_row.addStretch()
+        root.addLayout(self.tool_row)
         self.legacy_review = QPushButton()
         self.legacy_review.setStyleSheet("background:#fff4cd;color:#764600;padding:5px;")
         self.legacy_review.hide()
         root.addWidget(self.legacy_review)
-
-        self.material_box = QWidget()
-        self.material_row = QHBoxLayout(self.material_box)
-        self.material_row.setContentsMargins(0, 0, 0, 0)
-        root.addWidget(self.material_box)
 
         # 积木区和下面的规范文本 / Lua / 检查之间有分隔条，可以拖；默认大部分给积木区
         self.split = QSplitter(Qt.Vertical)
@@ -108,12 +94,12 @@ class EffectPage(QWidget):
         ul = QVBoxLayout(upper)
         ul.setContentsMargins(0, 0, 0, 0)
         self.editor = BlockEditor(embedded=True)
-        self.editor.setMinimumHeight(300)
+        self.editor.setMinimumHeight(270)
         self.editor.edited.connect(self._edited)
         ul.addWidget(self.editor, 1)
         self.problem_label = QLabel()
         self.problem_label.setWordWrap(True)
-        self.problem_label.setStyleSheet("color:#666666;padding:12px;")
+        self.problem_label.setObjectName("formHint")
         self.problem_label.hide()
         ul.addWidget(self.problem_label, 1)
         self.split.addWidget(upper)
@@ -122,19 +108,31 @@ class EffectPage(QWidget):
         self.tabs = QTabWidget()
         self.text_view = QPlainTextEdit()
         self.text_view.setReadOnly(True)
+        self.text_view.setPlaceholderText("添加效果后，这里会显示由积木生成的卡片文字。")
         self.text_status = QLabel()
-        self.write_button = QPushButton("写回卡面")
+        self.write_button = decorate(QPushButton("写回卡面"), "card")
+        self.write_button.setObjectName("makeEffect")
+        self.write_button.setToolTip("用这里的效果文字替换卡面上的文字，保留其他卡片信息。")
         self.write_button.clicked.connect(self.write_back.emit)
         text_page = QWidget()
         tp = QVBoxLayout(text_page)
+        tp.setContentsMargins(0, 3, 0, 0)
         tp.addWidget(self.text_view, 1)
-        tp.addLayout(_flow(self.text_status, self.write_button))
-        self.tabs.addTab(text_page, "规范文本")
+        self.tabs.addTab(text_page, "生成的卡文")
+        self.tabs.setTabToolTip(0, "积木生成的规范文本")
+        tools = QWidget()
+        actions = QHBoxLayout(tools)
+        actions.setContentsMargins(0, 0, 0, 2)
+        actions.addWidget(self.text_status)
+        actions.addWidget(self.write_button)
+        self.tabs.setCornerWidget(tools, Qt.TopRightCorner)
         self.design_view = QPlainTextEdit()
         self.design_view.setReadOnly(True)
+        self.design_view.setPlaceholderText("这里会显示这张卡的效果设计稿。")
         self.design_status = QLabel()
         design_page = QWidget()
         dp = QVBoxLayout(design_page)
+        dp.setContentsMargins(0, 3, 0, 0)
         dp.addWidget(self.design_view, 1)
         dp.addLayout(_flow(self.design_status))
         self.tabs.addTab(design_page, "设计稿")
@@ -148,22 +146,24 @@ class EffectPage(QWidget):
         self.check_list = QListWidget()
         self._semantic_rows = 0
         cp.addWidget(self.check_list, 1)
-        sandbox = QPushButton("在测试沙盒里检查这张卡")
+        sandbox = QPushButton("检查脚本加载与登记")
         sandbox.clicked.connect(self.check_requested.emit)
         cp.addLayout(_flow(sandbox))
         self.tabs.addTab(self.check_page, "检查")
-        self.tabs.setMinimumHeight(110)
+        self.tabs.setMinimumHeight(120)
         self.split.addWidget(self.tabs)
         self.split.setStretchFactor(0, 1)
         self.split.setStretchFactor(1, 0)
-        self.split.setSizes([700, 150])
+        self.split.setSizes([700, 134])
 
         bar = QFrame()
         bar.setObjectName("diy_export_bar")
-        bar.setStyleSheet("QFrame#diy_export_bar{background:#f4f4f4;border:1px solid #c9c9c9;}")
+
         bl = QHBoxLayout(bar)
-        bl.setContentsMargins(10, 6, 10, 6)
+        bl.setContentsMargins(0, 1, 0, 1)
         self.export_label = QLabel()
+        self.export_label.setWordWrap(True)
+        self.export_label.setObjectName("formHint")
         bl.addWidget(self.export_label, 1)
         media = QPushButton("MDPro3 资源…")
         media.setToolTip("立绘、超框卡图、动态卡图和同名卡")
@@ -173,15 +173,47 @@ class EffectPage(QWidget):
         card_data.setToolTip("提示文本和效果分类")
         card_data.clicked.connect(self.card_data_requested.emit)
         bl.addWidget(card_data)
-        export = QPushButton("导出并装进 MDPro3")
-        export.setStyleSheet("QPushButton{background:#2f7fc4;border:1px solid #23669f;border-radius:3px;color:#ffffff;"
-                             "padding:6px 16px;font-weight:bold;}")
+        export = decorate(QPushButton("导出并安装到 MDPro3"), "export")
         export.clicked.connect(self.export_requested.emit)
         bl.addWidget(export)
         root.addWidget(bar)
 
+    def _header(self):
+        top = QFrame()
+        top.setObjectName("cardSection")
+        row = QHBoxLayout(top)
+        row.setContentsMargins(14, 8, 10, 8)
+        info = QVBoxLayout()
+        info.setSpacing(4)
+        self.summary = QLabel()
+        self.summary.setObjectName("cardSummary")
+        self.summary.setWordWrap(True)
+        self.summary.setTextFormat(Qt.RichText)
+        info.addWidget(self.summary)
+        self.script_status = QLabel()
+        self.script_status.setObjectName("formHint")
+        self.script_status.setWordWrap(True)
+        self.script_status.setTextFormat(Qt.PlainText)
+        self.script_status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        info.addWidget(self.script_status)
+        row.addLayout(info, 1)
+        edit_card = decorate(QPushButton("编辑卡面"), "edit")
+        edit_card.clicked.connect(self.edit_card_requested.emit)
+        row.addWidget(edit_card)
+        self.focus_button = decorate(QPushButton("收起预览"), "eye")
+        self.focus_button.setCheckable(True)
+        self.focus_button.setToolTip("在积木旁显示或收起卡面预览")
+        self.focus_button.toggled.connect(self._focus_toggled)
+        row.addWidget(self.focus_button)
+        self.test_card = QPushButton("▶ 测试这张卡")
+        self.test_card.setProperty("action", "main")
+        self.test_card.setObjectName("tryCard")
+        self.test_card.setToolTip("自动用本机 MDPro3 试卡，看看每个效果是否按卡文生效")
+        row.addWidget(self.test_card)
+        return top
+
     def _focus_toggled(self, on):
-        self.focus_button.setText("退出专注模式" if on else "专注模式")
+        self.focus_button.setText("显示预览" if on else "收起预览")
         self.focus_toggled.emit(on)
 
     # ------------------------------------------------------------ 显示
@@ -197,6 +229,8 @@ class EffectPage(QWidget):
             self.model = model
             self.summary.setText("<b>这张卡不能在工作台里编辑</b>：%s" % problem)
             self.material_box.hide()
+            self.write_button.setEnabled(False)
+            self.text_status.clear()
             self.editor.hide()
             self.problem_label.setText("这张卡不能用积木编辑。")
             self.problem_label.show()
@@ -213,10 +247,15 @@ class EffectPage(QWidget):
         self.kind = store.card_kind(rec)
         card = dict(cardinfo.model_card(rec))
         # 同一张卡刷新时不重建积木列表（保留选中、展开、撤销记录）；换了卡或内容变了才重新载入
-        same = model is self.model and self.editor.card()["effects"] == model.get("effects", []) and \
-            self.editor.tree.card == card
+        same = (model is self.model and self.editor.card()["effects"] == model.get("effects", [])
+                and self.editor.tree.card["kind"] == card["kind"])
         self.model = model
-        if not same:
+        if same:
+            # 普通怪兽加上首个效果会变更子类。刷新卡片信息，保留刚插入积木的选中项和撤销历史。
+            self.editor.tree.card = card
+            if self.editor.handwritten:
+                self.editor.start.reveal(False)
+        else:
             self.editor.load(dict(copy.deepcopy(model), card=card))
         if any(n.get("block") == "ls_program" for n in model.get("effects", [])):
             self.material_box.hide()
@@ -241,34 +280,35 @@ class EffectPage(QWidget):
             text = result.desc if not result.pdesc else "【灵摆效果】\n%s\n【怪兽效果】\n%s" % (result.pdesc, result.desc)
             self.text_view.setPlainText(text)
             self.lua_view.setPlainText(result.lua)
-            if card_text_same:
-                self.text_status.setText("√ 卡面上的效果文字就是这段")
-                self.text_status.setStyleSheet("color:#2c6e2f;")
+            if not text:
+                self.text_status.clear()
+                self.write_button.setEnabled(False)
+            elif card_text_same:
+                self.text_status.setText("已与卡面一致")
+                result_label(self.text_status, "success")
                 self.write_button.setEnabled(False)
             else:
-                self.text_status.setText("卡面上的效果文字和这里不同")
-                self.text_status.setStyleSheet("color:#9a5a00;")
+                self.text_status.setText("与卡面不同")
+                result_label(self.text_status, "warning")
                 from diy_workbench import store
                 self.write_button.setEnabled(bool(store.item_count(self.model)))
         self.check_list.clear()
         if result.error:
-            self._check_line("×", result.error, "#b3261e")
+            self._check_line("×", result.error)
         for level, msg in result.issues:
-            self._check_line("×" if level == "错误" else "!", msg, "#b3261e" if level == "错误" else "#9a5a00")
+            self._check_line("×" if level == "错误" else "!", msg)
         if not result.error and not result.issues:
-            self._check_line("√", "语义检查：没有问题", "#2c6e2f")
+            self._check_line("√", "语义检查：没有问题")
         self._semantic_rows = self.check_list.count()
 
-    def _check_line(self, mark, text, color):
-        item = QListWidgetItem("%s  %s" % (mark, text))
-        item.setForeground(QColor(color))
-        self.check_list.addItem(item)
+    def _check_line(self, mark, text):
+        self.check_list.addItem(ResultItem("%s  %s" % (mark, text), mark_role(mark)))
 
     def set_check_lines(self, lines, *, reveal=True):
         while self.check_list.count() > self._semantic_rows:
             self.check_list.takeItem(self._semantic_rows)
         for mark, text in lines:
-            self._check_line(mark, text, {"√": "#2c6e2f", "×": "#b3261e"}.get(mark, "#9a5a00"))
+            self._check_line(mark, text)
         if reveal:
             self.tabs.setCurrentWidget(self.check_page)
 
@@ -314,7 +354,7 @@ class EffectPage(QWidget):
         else:
             widgets = []
         if self.kind == "monster":
-            chip = _button("出场限制：%s ▼" % ("、".join(self._restriction_labels()) or "无"), CHIP)
+            chip = _chip("出场限制：%s ▼" % ("、".join(self._restriction_labels()) or "无"))
             chip.clicked.connect(self._edit_restrictions)
             widgets.append(chip)
         if not widgets:
@@ -322,7 +362,10 @@ class EffectPage(QWidget):
             return
         self.material_box.show()
         for w in widgets:
-            self.material_row.addWidget(QLabel(w) if isinstance(w, str) else w)
+            if isinstance(w, str):
+                w = QLabel(w)
+                w.setWordWrap(True)
+            self.material_row.addWidget(w)
         self.material_row.addStretch(1)
 
     def _restriction_choices(self):
@@ -343,6 +386,7 @@ class EffectPage(QWidget):
 
     def show_design(self, text, same):
         self.design_view.setPlainText(text)
+        self.design_status.setVisible(bool(text))
         self.design_status.setText("" if not text else "√ 积木读出来的文字和设计稿相同" if same else "积木读出来的文字和设计稿不同")
 
     def set_restrictions(self, choices):

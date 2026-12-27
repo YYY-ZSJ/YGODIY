@@ -34,7 +34,7 @@ from RD_widget import RDWidget
 from FC_widget import FCWidget
 from PyQt5 import QtCore
 from PyQt5.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGraphicsView, QGraphicsScene, QComboBox, \
-    QLabel, QStackedWidget, QMessageBox, QScrollArea
+    QLabel, QMessageBox, QScrollArea
 from PyQt5.QtGui import QFont, QMovie, QBrush, QGuiApplication, QPixmapCache
 from PyQt5.QtCore import Qt
 from CardBack_widget import CardBackWidget
@@ -74,6 +74,12 @@ class YuGiOhApp(QWidget):
         if QPixmapCache.cacheLimit() < 256 * 1024:
             QPixmapCache.setCacheLimit(256 * 1024)
 
+        from desktop.appearance import apply_theme, preferred_theme
+        self.desktop_theme = preferred_theme()
+        self.setObjectName("desktop")
+        font = QFont("Microsoft YaHei UI")
+        font.setPixelSize(14)
+        self.setFont(font)
         self.init_ui()
 
         # 程序图标；窗口不超出屏幕
@@ -87,7 +93,6 @@ class YuGiOhApp(QWidget):
             self._manga_mode_index = self.combo_box.count()
             self.combo_box.addItem(manga._MANGA_MODE_LABEL)
             manga._manga_install_bar(self)
-            manga._manga_install_detail_combo(self)
         except Exception:
             self._manga_mode_index = -1
             _tab_log("安装漫画卡模式失败:\n" + traceback.format_exc())
@@ -122,7 +127,29 @@ class YuGiOhApp(QWidget):
         except Exception:
             _tab_log("安装漫画卡特殊符号按钮失败:\n" + traceback.format_exc())
         from diy_workbench.ai.dock import install
+        from desktop.navigation import TaskBar
         install(self)
+        if self._workbench_mode_index >= 0:
+            self.navigation = TaskBar(self)
+            self.layout().insertWidget(0, self.navigation)
+            if hasattr(self, "card_tab_manager"):
+                manager = self.card_tab_manager
+                self.navigation.bind_library(manager.library, manager.save_button)
+        apply_theme(self, self.desktop_theme)
+
+    def closeEvent(self, event):
+        manager = getattr(self, "card_tab_manager", None)
+        if manager is not None and not os.environ.get("YGODIY_NO_STATE_WRITE"):
+            manager.save_all()
+            if manager._state_write_error:
+                answer = QMessageBox.question(
+                    self, "草稿保存失败",
+                    manager._state_write_error + "\n仍要退出并放弃本次未保存的改动吗？",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if answer != QMessageBox.Yes:
+                    event.ignore()
+                    return
+        super().closeEvent(event)
 
     def init_ui(self):
 
@@ -162,7 +189,9 @@ class YuGiOhApp(QWidget):
 
         self.right_layout = QVBoxLayout()
         self.right_layout.addWidget(self.combo_box)
-        self.stacked_widget = QStackedWidget(self)
+        from desktop.pages import PageStack
+        self.stacked_widget = PageStack(self)
+        self.stacked_widget.setObjectName("editorPages")
         self.current_mode = 0
 
         self.otcg_widget = OTCGWidget(self)
@@ -176,24 +205,30 @@ class YuGiOhApp(QWidget):
         self.stacked_widget.addWidget(self.fc_widget)
         self.stacked_widget.addWidget(self.back_widget)
         self.stacked_widget.addWidget(self.past_widget)
-        self.stacked_widget.setSizePolicy(13, 5)
+        self.stacked_widget.currentChanged.connect(self.stacked_widget.updateGeometry)
 
         self.scroll_area = QScrollArea(self)
+        self.scroll_area.setObjectName("pageScroll")
         self.scroll_area.setWidget(self.stacked_widget)
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setFrameShape(QScrollArea.NoFrame)
 
         self.right_layout.addWidget(self.scroll_area)
         self.right_widget = QWidget(self)
+        self.right_widget.setObjectName("editArea")
         self.right_widget.setLayout(self.right_layout)
         self.right_layout.setContentsMargins(0, 0, 0, 0)
         self.right_layout.setSpacing(0)
 
+        from desktop.preview import PreviewPane
+        self.preview = PreviewPane(self)
         self.hbox = QHBoxLayout()
-        self.hbox.addWidget(self.view)
+        self.hbox.setContentsMargins(0, 0, 0, 0)
+        self.hbox.setSpacing(0)
+        self.hbox.addWidget(self.preview)
         self.hbox.addWidget(self.right_widget)
-        self.hbox.setStretch(0, 1)
-        self.hbox.setStretch(1, 1)
+        self.hbox.setStretch(0, 10)
+        self.hbox.setStretch(1, 11)
 
         from diy_workbench.ai.dock import make_shell
         make_shell(self)
@@ -204,7 +239,7 @@ class YuGiOhApp(QWidget):
         if screen_height > 1250:
             self.resize(1490, 1080)
         else:
-            self.resize(int(0.85 * screen_width), int(0.8 * screen_height))
+            self.resize(min(1580, int(0.94 * screen_width)), min(1010, int(0.88 * screen_height)))
         self.center()
 
     def show_loading_gif(self):
@@ -325,8 +360,8 @@ class YuGiOhApp(QWidget):
             manga._manga_leave(self)
             if self._guide_page is None:
                 from diy_workbench.block_guide import BlockGuide
-                self._guide_page = BlockGuide()
-                self._guide_page.return_requested.connect(lambda: self.combo_box.setCurrentIndex(self._workbench_mode_index))
+                self._guide_page = BlockGuide(self.desktop_theme)
+                self._guide_page.return_requested.connect(lambda: self.navigation.open("effects"))
                 self.right_layout.addWidget(self._guide_page, 1)
             self.current_mode = guide_index
             self._show_guide(True)
@@ -355,11 +390,7 @@ class YuGiOhApp(QWidget):
     def _show_guide(self, visible):
         self._guide_page.setVisible(visible)
         self.scroll_area.setVisible(not visible)
-        self.view.setVisible(not visible)
-        manager = getattr(self, "card_tab_manager", None)
-        if manager is not None:
-            manager.pack_panel.setVisible(not visible)
-            manager.panel.setVisible(not visible)
+        self.preview.setVisible(not visible)
 
     def open_block_guide(self, key=""):
         self.combo_box.setCurrentIndex(self._guide_mode_index)
@@ -495,6 +526,8 @@ def main():
     _force_light_style(app)
     app.setFont(QFont('Microsoft YaHei', 10))
     yugioh = startup.build_with_splash(YuGiOhApp)
+    # 在 Qt 事件循环结束前释放窗口，避免把界面对象留到解释器退出阶段。
+    app.aboutToQuit.connect(yugioh.deleteLater)
     yugioh.show()
     diagnostics.schedule(yugioh)
     sys.exit(app.exec_())

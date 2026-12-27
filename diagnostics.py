@@ -31,13 +31,19 @@ def schedule(window):
     performance = os.environ.get("YGODIY_PERFORMANCE_DIAGNOSTIC")
     preview = os.environ.get("YGODIY_RD_DIAGNOSTIC")
     controls = os.environ.get("YGODIY_RD_CONTROL_DIAGNOSTIC")
+    studio = ("--studio-diagnostic" in sys.argv and os.environ.get("YGODIY_NO_STATE_WRITE") == "1"
+              and os.environ.get("YGODIY_APP_DIR") == os.environ.get("YGODIY_AI_SETTINGS_DIR")
+              and bool(os.environ.get("YGODIY_APP_DIR")))
     if not controls and "--rd-control-diagnostic" in sys.argv:
         controls = os.path.join(app_dir(), "logs", "rd-control-diagnostic.json")
-    if not (performance or preview or controls):
+    if not (performance or preview or controls or studio):
         return
 
     def export():
         try:
+            if studio:
+                from scripts.check_studio import run
+                run(window, app_dir())
             for path in (performance, preview, controls):
                 if path:
                     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)

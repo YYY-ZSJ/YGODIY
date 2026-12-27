@@ -13,6 +13,7 @@ import traceback
 from PIL import Image
 from PyQt5.QtCore import QTimer
 
+from atomic_file import atomic_output
 from common import _EFFECT_LAYOUT_DEFAULTS, _app_dir, _tab_log
 from editors.card_ids import _assign_card_uids
 
@@ -73,15 +74,15 @@ def _rotate_state_history(path):
         shutil.copy2(path, target)
         _state_history_last[0] = now
         snapshots = sorted(
-            name for name in os.listdir(history_dir) if name.endswith(".json")
+            name for name in os.listdir(history_dir) if name.startswith("标签页-") and name.endswith(".json")
         )
         for name in snapshots[:-_STATE_HISTORY_LIMIT]:
             try:
                 os.remove(os.path.join(history_dir, name))
-            except OSError:
-                pass
-    except Exception:
-        pass
+            except OSError as error:
+                _tab_log(f"无法清理旧草稿历史 {name}：{error}")
+    except OSError as error:
+        _tab_log(f"无法建立草稿历史 {path}：{error}")
 
 
 def _card_tab_image_path(image_ref):
@@ -105,21 +106,13 @@ def _externalize_image_data(data):
             return False
         if not os.path.exists(image_path):
             os.makedirs(os.path.dirname(image_path), exist_ok=True)
-            temp_path = image_path + f".tmp-{os.getpid()}-{threading.get_ident()}"
-            try:
-                with open(temp_path, "wb") as image_file:
-                    image_file.write(image_bytes)
-                os.replace(temp_path, image_path)
-            finally:
-                try:
-                    if os.path.exists(temp_path):
-                        os.remove(temp_path)
-                except Exception:
-                    pass
+            with atomic_output(image_path) as temp_path, open(temp_path, "wb") as image_file:
+                image_file.write(image_bytes)
         data[_CARD_TAB_IMAGE_REF_KEY] = image_ref
         data.pop("image", None)
         return True
-    except Exception:
+    except (OSError, ValueError) as error:
+        _tab_log(f"标签页卡图无法单独保存，原图仍以内嵌方式保留：{error}")
         return False
 
 
@@ -141,13 +134,16 @@ def _referenced_image_path(data):
 def _load_referenced_image(data):
     image_path = _referenced_image_path(data)
     if image_path is None:
+        if isinstance(data, dict) and data.get(_CARD_TAB_IMAGE_REF_KEY):
+            _tab_log(f"未找到标签页卡图 {data[_CARD_TAB_IMAGE_REF_KEY]}，保留原引用。")
         return None
     try:
         with Image.open(image_path) as source:
             image = source.convert("RGBA")
             image.load()
             return image
-    except Exception:
+    except (OSError, ValueError, Image.DecompressionBombError) as error:
+        _tab_log(f"读取标签页卡图失败 {image_path}：{error}")
         return None
 
 
@@ -229,8 +225,9 @@ def _import_data_with_image(data, default_data):
 
 
 def read_state(manager):
-    last_error = None
     manager._loaded_state_needs_write = False
+    manager._unreadable_states = []
+    manager._recovery_note = ""
     for path, label in (
         (_card_tabs_state_path(), "主状态"),
         (_card_tabs_backup_path(), "备份状态"),
@@ -246,7 +243,8 @@ def read_state(manager):
                     < _TEXT_ADJUST_DEFAULTS_VERSION
                 )
                 if label == "备份状态":
-                    _tab_log("主标签页数据不可用，已从备份恢复。")
+                    manager._recovery_note = "主草稿不可用，已从备份恢复。请核对卡片和最近的修改。"
+                    _tab_log(manager._recovery_note)
                 state = _upgrade_state_defaults(state)
                 migrated = _externalize_state_images(state)
                 manager._loaded_state_needs_write = bool(
@@ -255,10 +253,12 @@ def read_state(manager):
                 if migrated:
                     _tab_log(f"已将 {migrated} 张标签页卡图迁移到按需资源目录。")
                 return state
-        except Exception:
-            last_error = traceback.format_exc()
-    if last_error:
-        _tab_log("读取标签页数据失败:\n" + last_error)
+            raise ValueError("没有可读取的卡包或标签页列表")
+        except (OSError, ValueError, TypeError, AttributeError) as error:
+            manager._unreadable_states.append(path)
+            _tab_log(f"读取{label}失败 {path}：{error}")
+    if manager._unreadable_states:
+        manager._recovery_note = "草稿无法读取，请检查本机草稿和历史记录。再次保存前会保留异常文件副本。"
     return None
 
 
@@ -293,26 +293,44 @@ def state_json(manager):
     return json.dumps(state, ensure_ascii=False, separators=(",", ":"))
 
 
+def _backup_previous(manager, path):
+    unreadable = getattr(manager, "_unreadable_states", ())
+    if unreadable:
+        # 不能用损坏的主文件覆盖刚刚读出的好备份。无法复制原件时，停止提交。
+        folder = _state_history_dir()
+        os.makedirs(folder, exist_ok=True)
+        for source in unreadable:
+            target = os.path.join(folder, f"异常-{os.path.basename(source)}-{time.time_ns()}.json")
+            shutil.copyfile(source, target)
+            _tab_log(f"已保留无法读取的草稿原件 {target}")
+    elif os.path.exists(path):
+        _rotate_state_history(path)
+        with atomic_output(_card_tabs_backup_path()) as temp:
+            shutil.copyfile(path, temp)
+
+
+def report_write(manager, message):
+    if hasattr(manager, "_state_write_error") and manager._state_write_error == message:
+        return
+    manager._state_write_error = message
+    if hasattr(manager, "save_button"):
+        manager.save_button.write_finished.emit(message or "")
+
+
 def write_state_data(manager, payload):
     try:
         path = _card_tabs_state_path()
-        backup_path = _card_tabs_backup_path()
-        temp_path = path + ".tmp"
-        with open(temp_path, "w", encoding="utf-8") as state_file:
-            if isinstance(payload, str):
-                state_file.write(payload)
-            else:
-                json.dump(payload, state_file, ensure_ascii=False, separators=(",", ":"))
-        if os.path.exists(path):
-            _rotate_state_history(path)
-            try:
-                os.replace(path, backup_path)
-            except OSError:
-                pass
-        os.replace(temp_path, path)
-        manager._state_write_error = None
+        with atomic_output(path) as temp:
+            with open(temp, "w", encoding="utf-8") as state_file:
+                if isinstance(payload, str):
+                    state_file.write(payload)
+                else:
+                    json.dump(payload, state_file, ensure_ascii=False, separators=(",", ":"))
+            _backup_previous(manager, path)
+        manager._unreadable_states = []
+        report_write(manager, None)
     except Exception as error:
-        manager._state_write_error = str(error)
+        report_write(manager, str(error) or "写入本机草稿失败")
         _tab_log("写入标签页数据失败:\n" + traceback.format_exc())
 
 
@@ -332,14 +350,23 @@ def write_state_in_background(manager):
                 manager._state_writer_running = False
                 return
         with manager._state_file_lock:
-            _externalize_state_images(payload)
-            write_state_data(manager, payload)
+            try:
+                _externalize_state_images(payload)
+                write_state_data(manager, payload)
+            except Exception as error:
+                report_write(manager, str(error) or "草稿卡图处理失败")
+                _tab_log("后台保存草稿失败:\n" + traceback.format_exc())
 
 
 def queue_state_write(manager, generation):
     if generation != manager._state_write_generation:
         return
-    payload = state_snapshot(manager)
+    try:
+        payload = state_snapshot(manager)
+    except Exception as error:
+        report_write(manager, str(error) or "无法取得草稿快照")
+        _tab_log("创建草稿快照失败:\n" + traceback.format_exc())
+        return
     with manager._state_write_lock:
         manager._state_write_pending = payload
         if manager._state_writer_running:
@@ -348,7 +375,14 @@ def queue_state_write(manager, generation):
     manager._state_writer_thread = threading.Thread(
         target=write_state_in_background, args=(manager,), daemon=True
     )
-    manager._state_writer_thread.start()
+    try:
+        manager._state_writer_thread.start()
+    except RuntimeError as error:
+        with manager._state_write_lock:
+            manager._state_writer_running = False
+            manager._state_writer_thread = None
+        report_write(manager, str(error) or "无法启动保存线程")
+        _tab_log("启动草稿保存线程失败:\n" + traceback.format_exc())
 
 
 def request_write_state(manager, delay=800):

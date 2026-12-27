@@ -57,6 +57,8 @@ class AssistantController(QObject):
         self.answer = None
         self.dialog = None
         self.closing = False
+        self.waiting_focus = None
+        panel.clear_focus_requested.connect(self.clear_focus)
         self.request_config = None
         self.balance_source = None
         self.balance_monitor = BalanceMonitor(self)
@@ -161,6 +163,12 @@ class AssistantController(QObject):
         config = self.data["profiles"].get(self.data["active"])
         return settings.validate(config) if config else "尚未配置 AI 服务，请点「服务设置」。"
 
+    def clear_focus(self):
+        if self.record:
+            self.record.pop("block_focus", None)
+            self.panel.local_focus.hide()
+            self._schedule_save()
+
     def _input_changed(self, text):
         if self.record is not None:
             self.record["input"] = text
@@ -239,11 +247,27 @@ class AssistantController(QObject):
                 self.panel.status.setText("请先切回原卡，避免修改其他编辑器状态。")
                 return
         readonly = bool(record.get("analysis_only") or (retry_user or {}).get("analysis_only") or analysis_requested(text))
-        auto = bool(record.get("auto_apply")) and retry_user is None and not readonly
+        from .focus import check_owner
+        scope = (retry_user if retry_user is not None else record).get("block_focus")
+        if scope:
+            try:
+                check_owner(scope, owner)
+            except ValueError as error:
+                self.panel.status.setText(str(error))
+                return
+            readonly = readonly or scope["action"] != "修改这里"
+        if not readonly and retry_user is None:
+            from .clarify import clarify
+            text, readonly = clarify(self.panel, text)
+            if not text:
+                return
+        auto = bool(record.get("auto_apply")) and retry_user is None and not readonly and not scope
         self.continuation.abandon(record)
         system = self.system
         user = history.append_message(record, "user", text)
         self.answer = history.append_message(record, "assistant", "", "streaming")
+        if scope:
+            user["block_focus"] = self.answer["block_focus"] = copy.deepcopy(scope)
         try:
             plan = self.operations.changes.begin(owner, self.answer, mode["id"], auto, readonly=readonly, record=record)
         except (ValueError, KeyError) as error:
@@ -257,6 +281,7 @@ class AssistantController(QObject):
         self.answer["service"] = {k: config[k] for k in ("preset", "protocol", "model")}
         if retry_text is None:
             record["input"] = ""
+            record.pop("block_focus", None)
         self.panel.show_session(self.tab, record)
         self._show_location()
         from .drafts import describe

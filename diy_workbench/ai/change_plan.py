@@ -51,6 +51,12 @@ class ChangePlan:
         self.mode, self.auto, self.readonly = mode, auto and not readonly, readonly
         self.cards, self.packs, self.images = project.capture(readonly=True) if readonly else project.capture()
         self.origin = self.target = (owner or {}).get("_card_uid")
+        self.focus = answer.get("block_focus")
+        if self.focus:
+            from .focus import check_owner
+            check_owner(self.focus, self.cards.get(self.target))
+            self.auto = False
+            self.readonly = self.readonly or self.focus["action"] != "修改这里"
         self.version, self.previous_id, self.previous_rows = 1, None, []
         self.changed = False
         self.pack_id = next((key for key, pack in self.packs.items() if self.target in pack["tabs"]), None)
@@ -199,6 +205,9 @@ class ChangePlan:
         pack = self.pack_for(uid) if uses_resource else {}
         names = clean_names((pack.get("diy") or {}).get("counters"))
         canonical = validate_tree(model, original, kept, counter_names=names)
+        if self.focus:
+            from .focus import preserve_scope
+            canonical = preserve_scope(self.focus, original, canonical)
         if not custom and existing:
             from blocks.catalog import BLOCKS
             existing = [dict(BLOCKS[node["block"]].defaults(), **node) for node in existing]

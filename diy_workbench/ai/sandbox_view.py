@@ -18,7 +18,9 @@ def expectation_text(check):
     elif kind == "offered":
         return player + card + ("可以发动" if check.get("eq") else "不能发动")
     else:
-        subject = player + card + {"lp": "基本分", "atk": "攻击力", "def": "守备力", "faceup": "是否表侧", "event": "事件次数"}.get(kind, kind)
+        subject = player + card + {"lp": "基本分", "atk": "攻击力", "def": "守备力", "faceup": "是否表侧",
+                                   "drawn": "抽卡数", "level": "等级", "disabled": "效果无效", "overlay": "素材数",
+                                   "counter": "指示物数", "event": check.get("name", "") + "事件次数"}.get(kind, kind)
     key = next(k for k in ("eq", "ge", "le") if k in check)
     return subject + {"eq": "＝", "ge": "至少", "le": "至多"}[key] + str(check[key])
 
@@ -42,9 +44,16 @@ def _detail(result):
     text = blocked_detail(result) or "、".join(result.get("errors", [])[:2])
     facts = result.get("effect_proof", {}).get("items", [])
     for item in facts:
-        if not item["met"]:
-            value = f'，实际 {item["observed"]}' if "observed" in item else ""
-            text += f'\n缺少证据或不符 · {item["label"]}{value}'
+        if item["met"]:
+            if item["kind"] == "discard":
+                text += f'\n本卡效果已证实 · {item["label"]}（手卡 → 墓地，已核对两区数量）'
+            continue
+        value = f'，实际 {item["observed"]}' if "observed" in item else ""
+        text += f'\n缺少证据或不符 · {item["label"]}{value}'
+        if item.get("reason"):
+            text += "，" + item["reason"]
+        elif item["kind"] == "discard":
+            text += "，请核对效果弃牌事件及手卡、墓地总数断言"
     return text.strip()
 
 
@@ -110,6 +119,8 @@ class TestReports(QWidget):
                 self.root.addWidget(meter)
             for item in cards.values():
                 self.root.addWidget(_label(f'{item["card_label"]} · {item["passed"]} / {item["total"]}   {item.get("notice", "")}'))
+                if item.get("script_note"):
+                    self.root.addWidget(_label(item["script_note"]))
             missing = [_requirement(r) for r in evidence.get("requirements", []) if r["status"] != "通过"]
             missing.extend(f'{r.get("card_label", "")} {r["name"]}（{r["status"]}）' for r in evidence.get("unverified_scenarios", []))
             if missing:
@@ -140,6 +151,8 @@ class TestDialog(QDialog):
         summary = _label(f'{name} · 已验证 {needs["passed"]} / {needs["total"]} 项。未列出的规则请人工复核。')
         summary.setWordWrap(True)
         body.addWidget(summary)
+        from ..script_status import describe
+        body.addWidget(_label(describe(document, pending=pending)))
         for item in needs["requirements"]:
             label = _label(_requirement(item))
             body.addWidget(label)

@@ -70,6 +70,11 @@ def _triggered(spec, data, scene, criteria):
         if optional:
             yield scene("有机会但拒绝发动", {"mzone": ["self"]}, actions + [dict(actor, decline=True)],
                         _amount_checks(criteria, enabled=False, battle=power), "decline")
+        cost = sum(c["value"] for c in criteria if c["kind"] == "pay_lpcost")
+        if 1 < cost < START_LP:
+            yield scene("攻击宣言时基本分比代价少 1", {"mzone": ["self"]}, actions.copy(),
+                        _amount_checks(criteria, enabled=False, lp=cost - 1, battle=power),
+                        "insufficient_cost", lp=[cost - 1, START_LP], parameters={"availability": {"as": "chain"}})
         actions[1] = dict(do="attack", card="other")
         yield scene("其他怪兽攻击时本卡不触发", {"mzone": ["self", "other"]}, actions,
                     _amount_checks(criteria, enabled=False, battle=500),
@@ -158,6 +163,9 @@ def _numeric(spec, data):
         fail = lp + (1 if bound[2] == "以下" else -1)
         yield scene("基本分与界限相差1", field, [], _amount_checks(criteria, enabled=False, lp=fail), "condition_unmet",
                     lp=[fail, START_LP])
+        valid = lp + (-1 if bound[2] == "以下" else 1)
+        if valid > cost:
+            yield scene("满足条件且不在界线上", field, actions, _amount_checks(criteria, lp=valid), lp=[valid, START_LP])
     times = spec["limit"]
     if not times or times > 4 or lp <= cost * (times + 1):
         return
@@ -168,6 +176,42 @@ def _numeric(spec, data):
     zones = field if area == "mzone" else {area: ["self"] * (times + 1)}
     yield scene("达到次数上限后再试", zones, actions * times, _amount_checks(criteria, lp=lp, repeats=times),
                 "count_exceeded", parameters={"limit": times}, lp=[lp, START_LP])
+    if area == "mzone" and "卡名" in spec["shared_rules"] + spec["basis"]:
+        yield scene("场上第二张同名卡也不能再发动", {area: ["self", "self"]}, actions * times,
+                    _amount_checks(criteria, lp=lp, repeats=times), "count_exceeded",
+                    parameters={"limit": times}, lp=[lp, START_LP])
+
+
+def _with_discard(spec, data):
+    """为明确的先抽后弃追加两项区域检查。只在能确定手卡、墓地初值的情景出题。"""
+    steps = [x for x in spec["criteria"] if x["kind"] not in ("pay_lpcost", "self_attack")]
+    if [c["kind"] for c in steps] != ["draw", "discard"] or steps[1].get("relation") != "之后":
+        return
+    draw, discard = steps
+    if draw["player"] or discard["player"] or not 0 < discard["value"] <= draw["value"] <= 20:
+        return
+    if spec["trigger"] and "攻击宣言" not in spec["trigger"]:
+        return
+    reduced = dict(spec, criteria=[c for c in spec["criteria"] if c["kind"] != "discard"])
+    for original in _numeric(reduced, data):
+        case = copy.deepcopy(original)
+        copies = sum(c["eq"] for c in case["expect"] if c["check"] == "drawn") // draw["value"]
+        if copies > 1:
+            continue
+        zones = case["field"]["0"]
+        hand = len(zones.get("hand", []))
+        spell = int(data.get("card_type") in (1, 2))
+        if copies and draw["value"] != discard["value"]:
+            actor = next((a for a in case["intents"] if a["do"] == "activate"), None)
+            if not actor:
+                continue
+            case.setdefault("virtual_cards", {})["drawn_card"] = {"name": "用于丢弃的卡"}
+            zones["deck"] = ["drawn_card"] * draw["value"]
+            actor["choose"] = ["drawn_card"] * discard["value"]
+        left = hand + copies * (draw["value"] - discard["value"] - int("self" in zones.get("hand", [])))
+        case["expect"].extend([{"check": "count", "player": 0, "in": "hand", "eq": left},
+                               {"check": "count", "player": 0, "in": "grave", "eq": copies * (discard["value"] + spell)}])
+        yield case
 
 
 def _targeted(spec, data):
@@ -215,13 +259,52 @@ def _targeted(spec, data):
         yield dict(negative, template="condition_unmet", name="对方仅有里侧怪兽", field={"0": field["0"], "1": hidden})
 
 
+def _scope_cases(spec, data, has_example):
+    """将种族与星级分开控制。全体处理同时放入不同种族和己方对照。"""
+    if data.get("card_type") != 1 or data.get("mt_type", 0) != 0:
+        return
+    common = dict(effect=spec["effect"], basis=spec["basis"], template="positive",
+                  intents=[dict(do="activate", card="self", effect=spec["effect"])])
+    text = spec["basis"].strip("。")
+    match = re.fullmatch(r"从卡组把1只(\d+)星以下的?(.+?族)怪兽加入手卡", text)
+    if match and 1 <= int(match[1]) < 12:
+        from blocks.catalog import RACES
+        level = int(match[1])
+        race = next((k for k, title in RACES if title == match[2]), None)
+        if not race:
+            return
+        other = "warrior" if race != "warrior" else "dragon"
+        trials = [(level + 1, race, f"仅有 {level+1} 星的{match[2]}")]
+        if not has_example:
+            trials += [(level, race, f"恰好 {level} 星的{match[2]}"), (level, other, "星级符合，种族不同")]
+        for stars, kind, name in trials:
+            valid = stars == level and kind == race
+            yield dict(common, name=name, field={"0": {"hand": ["self"], "deck": ["mate"]}},
+                       virtual_cards={"mate": dict(name="检索对象", level=stars, race=kind)},
+                       template="positive" if valid else "condition_unmet",
+                       intents=common["intents"] if valid else [],
+                       expect=[{"check": "count", "in": "hand", "player": 0, "card": "mate", "eq": int(valid)}])
+    elif re.fullmatch(r"对方场上的?怪兽全部破坏", text):
+        group = {"dragon": dict(name="龙族对照", race="dragon"), "mate": dict(name="战士族对照", race="warrior"),
+                 "own": dict(name="己方对照", race="warrior")}
+        checks = [{"check": "count", "player": 1, "in": zone, "card": ref, "eq": int(zone == "grave")}
+                  for ref in ("dragon", "mate") for zone in ("mzone", "grave")]
+        checks.append({"check": "count", "player": 0, "in": "mzone", "card": "own", "eq": 1})
+        yield dict(common, name="不同种族应全部破坏，己方保留", virtual_cards=group, expect=checks,
+                   field={"0": {"hand": ["self"], "mzone": ["own"]}, "1": {"mzone": ["dragon", "mate"]}})
+
+
 def suggest(text, data, effect, examples=()):
     spec = next((r for r in analyze(text) if r["effect"] == effect), None)
     if not spec or not spec["basis"]:
         raise ValueError("找不到该编号的原文，请先确定效果设计。")
     rows = list(_from_example(spec, data, examples))
     if not rows:
-        rows = list(_targeted(spec, data) if spec["targets"] else _numeric(spec, data))
+        if any(c["kind"] == "discard" for c in spec["criteria"]):
+            rows = list(_with_discard(spec, data))
+        else:
+            rows = list(_targeted(spec, data) if spec["targets"] else _numeric(spec, data))
+    rows.extend(_scope_cases(spec, data, bool(rows)))
     cases = []
     for index, row in enumerate(rows, 1):
         row["id"] = f"intent_{effect}_{row['template']}_{index}"

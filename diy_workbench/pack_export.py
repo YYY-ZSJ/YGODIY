@@ -4,6 +4,7 @@ import os
 import shutil
 import tempfile
 
+from atomic_file import atomic_output
 from ygopack import build, mdpro3
 from ygopack.install import collision_messages, in_expansions, install_file
 from ygopack.expansion_index import installed_numbers
@@ -16,7 +17,7 @@ def write(manifest, out_dir, assets, save_to, marks, verify, verify_lines):
     into_game = bool(target and (not save_to or in_expansions(save_to, target)))
     with ExitStack() as stack:
         folder = out_dir
-        if in_expansions(folder, target) or database and into_game:
+        if in_expansions(folder, target) or (database and into_game) or (save_to and not database):
             folder = stack.enter_context(tempfile.TemporaryDirectory())
         db_path = (os.path.join(folder, os.path.basename(save_to)) if into_game else save_to) if database else None
         stem = "ygodiy-" + build.slug(manifest["name"]) + ".ypk"
@@ -50,7 +51,8 @@ def write(manifest, out_dir, assets, save_to, marks, verify, verify_lines):
             return True, lines, "已装进 %s · 重启 MDPro3 后生效" % dest, False
         if save_to:
             if not database and os.path.abspath(out) != os.path.abspath(save_to):
-                shutil.copyfile(out, save_to)
+                with atomic_output(save_to) as temp:
+                    shutil.copyfile(out, temp)
             return True, lines, "已导出到 " + save_to, False
         return False, lines, "导出了，但不能安装：%s（卡包在 %s）" % (note, out), False
 

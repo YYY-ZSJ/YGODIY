@@ -21,13 +21,18 @@ def _source():
     return path if path and path.is_file() else None
 
 
-def _card(path, code, offset):
+def official_source(path, code):
     filename = f"c{code}.lua"
     with zipfile.ZipFile(path) as archive:
         member = next((k for k in archive.namelist() if k.rsplit("/", 1)[-1] == filename), None)
     if not member:
         raise ValueError(f"本机 MDPro3 官方脚本里没有卡号 {code}。")
     source, text = read_version(path.parent.parent, (path, member), code)
+    return source, text, member
+
+
+def _card(path, code, offset):
+    source, text, member = official_source(path, code)
     result = dict(page(source, offset, SCRIPT_PAGE, "script"), code=code, file=member, source="MDPro3 · Data/script.zip")
     if text and not offset:
         result.update(text=text[0], pendulum=text[1], strings={str(i): s for i, s in enumerate(text[2]) if s})

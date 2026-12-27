@@ -34,6 +34,7 @@ class ServiceDialog(QDialog):
         super().__init__(parent)
         apply_font(self)
         self.setStyleSheet("QWidget{font-family:'%s';}" % self.font().family())
+        self.setObjectName("aiSettings")
         self.setWindowTitle("AI 服务设置")
         self.resize(570, 360)
         self.profiles = copy.deepcopy(data["profiles"])

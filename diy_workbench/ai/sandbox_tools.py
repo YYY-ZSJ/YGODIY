@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from sandbox.test_data import MAX_SCENARIOS, coverage, intent_text, matches_result, revision, suite, validate
 from sandbox.test_templates import effect_texts
+from ..duels.cases import change_allowed, validate_trial
 
 
 def protect_requirements(document, operation, params):
@@ -83,13 +84,8 @@ class SandboxTools:
         if any(not any(r.get("effect") == n for r in tests["results"]) for n in preceding):
             raise ValueError("请按编号分批：先为前一个效果写少量情景并运行，保留结果后再处理下一个。")
         previous = next((s for s in tests["scenarios"] if s["id"] == scene["id"]), None)
-        frozen = any(r.get("scenario_id") == scene["id"] and any(c.get("completed") and not c.get("passed")
-                     for c in r.get("checks", [])) for r in tests.get("results", []))
         if previous is not None and scene != previous:
-            unchanged = {k: v for k, v in previous.items() if k not in ("expect", "name")} == {k: v for k, v in scene.items() if k not in ("expect", "name")}
-            stronger = unchanged and scene["expect"][:len(previous["expect"])] == previous["expect"]
-            if frozen and not stronger:
-                raise ValueError("该情景已有失败证据。请保留原文、布场、意图及全部原断言，只可追加断言或另建情景。修复效果后须重跑原例。")
+            stronger = change_allowed(previous, scene, tests["results"])
             if not stronger and not approved:
                 return ScenarioEdit(uid, previous, scene, "将改变已有情景的布场、操作或验收要求")
             if approved:
@@ -116,6 +112,9 @@ class SandboxTools:
         plan, uid, document = self.document(card_uid)
         if plan.auto or plan.readonly:
             raise ValueError("自动调试仅生成待审候选，请关闭自动应用。")
+        attempts = plan.answer.setdefault("repair_attempts", [])
+        if [uid, effect] in attempts:
+            raise ValueError("本轮已对该效果试修一次。请保留原断言并报告差异，等待玩家决定。")
         if (document.get("diy") or {}).get("script"):
             raise ValueError("当前为整卡手写脚本，请先用 read_card_script 分析生效脚本。")
         candidate, repairs = corrected(document, effect)
@@ -125,8 +124,10 @@ class SandboxTools:
             job = self.prepare(effect, uid)
             job.trial = with_inputs(thin_card(candidate), lambda: plan.pack_for(uid), job.scenarios)
             job.repairs = repairs
+            attempts.append([uid, effect])
             return job
         change = self.operations.changes.stage("blocks", model=candidate["diy"]["blocks"], card_uid=uid)
+        attempts.append([uid, effect])
         return dict(change, corrected=repairs, tested=False, warning="已编译，未有实测证据。请按原文建立情景。")
 
     def accept_trial(self, job, results):
@@ -136,21 +137,16 @@ class SandboxTools:
             raise ValueError("请求或版本变化，试修未写入。")
         if self.operations.changes.conflicts(plan) or self.evidence(uid).get("notice"):
             raise ValueError("玩家已修改原卡或相关字段，试修未写入。")
-        if not any(r.get("revision") == revision(job.document) and r.get("status") in ("失败", "编译失败", "加载失败", "执行受阻")
-                   and any(s["id"] == r.get("scenario_id") for s in job.scenarios) for r in suite(current)["results"]):
+        latest = {r["scenario_id"]: r for r in suite(current)["results"]}
+        if not any(matches_result(latest.get(s["id"], {}), job.document, s)
+                   and latest[s["id"]].get("status") in ("失败", "编译失败", "加载失败", "执行受阻") for s in job.scenarios):
             raise ValueError("没有这个版本的失败证据，不接受试修。")
         if self.prepare(job.scenarios[0]["effect"], uid).document != job.document:
             raise ValueError("场景依赖已变化，请重新调试。")
         scenes = [s for s in suite(current)["scenarios"] if s["effect"] == job.scenarios[0]["effect"]]
-        if job.scenarios != scenes or len(results) != len(scenes):
+        if job.scenarios != scenes:
             raise ValueError("原测试情景有变动或重测未完成。")
-        for scene, result in zip(scenes, results):
-            if result.get("status") != "通过" or not matches_result(result, job.trial, scene):
-                raise ValueError("试修未通过原测试，已保留原候选。")
-        checked = coverage(job.trial, {"results": results, "scenarios": scenes})
-        if not any(r["status"] == "通过" and r["template"] == "positive" and r["effect"] == scenes[0]["effect"]
-                   for r in checked["requirements"]):
-            raise ValueError("试修缺少本卡实际结算的有效正例，未更改候选。")
+        validate_trial(job.trial, scenes, results, scenes[0]["effect"])
         return self.operations.changes.stage("blocks", model=job.trial["diy"]["blocks"], card_uid=uid)
 
     def record(self, job, result):

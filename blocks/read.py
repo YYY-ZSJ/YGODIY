@@ -249,6 +249,8 @@ class Reader:
             return "%s的%s合计" % (self.cards(one(node, "cards")), STAT_ZH[node["stat"]])
         if b == "name_kinds":
             return "%s的%s的种类数" % (self.cards(one(node, "cards")), DISTINCT[node.get("property", "yes")][0])
+        if b == "target_count":
+            return "%s中能成为此效果对象的卡的数量" % self.cards(one(node, "cards"))
         if b == "count_of":
             return "%s的数量" % self.cards(one(node, "cards"))
         if b == "lp_of":
@@ -305,6 +307,8 @@ class Reader:
             return "本次事件由%s的效果引发" % filter_noun(self, node.get("filter", []))
         if b == "can_enter_bp":
             return "这个回合可以进行战斗阶段"
+        if b == "can_special_count":
+            return "%s可以特殊召唤%d只怪兽" % (dict(PLAYERS)[node["player"]], node["count"])
         if b == "can_normal_draw":
             return "自己可以进行通常抽卡"
         if b == "materials_are":

@@ -8,7 +8,7 @@ import threading
 from PIL import Image
 
 from runtime_paths import artwork_path as _local_image_path
-from common import _bounded_cache_get, _bounded_cache_put
+from common import _bounded_cache_get, _bounded_cache_put, _tab_log
 from editors.tab_storage import _CARD_TAB_IMAGE_REF_KEY, _load_referenced_image, _referenced_image_path
 
 _IMAGE_CACHE_LIMIT = 24
@@ -127,8 +127,8 @@ def prime_tab_image_cache(manager, tab):
         try:
             with Image.open(io.BytesIO(base64.b64decode(data["image"]))) as source:
                 image = source.convert("RGBA")
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError, Image.DecompressionBombError) as error:
+            _tab_log(f"无法解码「{tab.get('title', '')}」的内嵌卡图：{error}")
     target_image_found = image is not None
     if image is None:
         card_id = data.get("_search_card_id")
@@ -139,11 +139,12 @@ def prime_tab_image_cache(manager, tab):
                     image = source.convert("RGBA")
                     image.load()
                     target_image_found = True
-            except Exception:
+            except (OSError, ValueError, Image.DecompressionBombError) as error:
+                _tab_log(f"无法加载离线卡图 {image_path}：{error}")
                 image = None
         if image is None:
             image = Image.new("RGBA", (1, 1), (0, 0, 0, 0))
-            image._card_tab_placeholder = bool(card_id)
+            image._card_tab_placeholder = bool(card_id or data.get(_CARD_TAB_IMAGE_REF_KEY) or data.get("image"))
     _bounded_cache_put(manager._image_cache, id(tab), image, _IMAGE_CACHE_LIMIT)
     return target_image_found
 

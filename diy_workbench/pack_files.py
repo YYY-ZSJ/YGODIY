@@ -1,10 +1,13 @@
 """工作台卡包文件的导入导出、已安装列表和回收站。"""
 
 import os
+import traceback
+import zipfile
 
 from PyQt5.QtCore import QUrl
 from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import QFileDialog, QMessageBox
+from common import _tab_log
 
 
 class PackFiles:
@@ -46,6 +49,10 @@ class PackFiles:
         if ext not in (".cdb", ".ypk", transfer.EXTENSION):
             ext = ".cdb" if "*.cdb" in chosen else ".ypk" if "*.ypk" in chosen else transfer.EXTENSION
             path += ext
+            if os.path.exists(path) and QMessageBox.question(
+                    self.wb.panel, "确认覆盖", "已存在同名文件，是否覆盖？\n" + path,
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
         from .token_catalog import single_pack
         if not single:
             self.wb._ensure_pack_id(pack)
@@ -53,8 +60,15 @@ class PackFiles:
         if ext in (".cdb", ".ypk"):
             self.wb._export(False, scope, path)
             return
-        transfer.export_file(path, "card" if single else "pack", title, scope["tabs"], scope.get("diy"), self.wb._assets())
-        self.wb.pack_page.show_results([("√", "已导出到 %s" % path)], "导出完成", True)
+        try:
+            transfer.export_file(path, "card" if single else "pack", title, scope["tabs"], scope.get("diy"), self.wb._assets())
+        except Exception as error:
+            _tab_log("工程导出失败 %s\n%s" % (path, traceback.format_exc()))
+            self.wb.pack_page.show_results([("×", f"{path}\n{error}")], "工程未导出，原文件未替换", False)
+            return
+        notes = transfer.android_warnings(scope["tabs"])
+        lines = [("!", note) for note in notes] + [("√", "已导出到 %s" % path)]
+        self.wb.pack_page.show_results(lines, "工程已导出。手机编辑请另存副本，保留桌面原件。" if notes else "导出完成", True)
 
     def _export_text(self, title, tabs):
         from . import card_text
@@ -64,6 +78,7 @@ class PackFiles:
         try:
             card_text.export(path, tabs, self.wb.counters.labels(self.wb.current()[1]))
         except OSError as error:
+            _tab_log("卡片文字导出失败 %s：%s" % (path, error))
             QMessageBox.warning(self.wb.panel, "导出失败", "文件写不进去：%s" % error)
             return
         self.wb.pack_page.show_results([("√", "已导出到 %s" % path)], "导出完成", True)
@@ -149,7 +164,12 @@ class PackFiles:
             return
         if QMessageBox.question(self.wb.panel, "卸载卡包", "要从 MDPro3 卸载 %s 吗？\n卡包会进回收站，它解压出来的动态卡图也会清除，恢复后 MDPro3 会重新解压。" % os.path.basename(path),
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
-            _, removed = transfer.uninstall(path, self._recycle_folder(), mdpro3.expansions_dir()[0])
+            try:
+                _, removed = transfer.uninstall(path, self._recycle_folder(), mdpro3.expansions_dir()[0])
+            except (OSError, ValueError, zipfile.BadZipFile) as error:
+                _tab_log(f"卸载卡包失败 {path}：{error}")
+                QMessageBox.warning(self.wb.panel, "卸载失败", str(error))
+                return
             self.wb.installed_page.notice = "已卸载，清除了 %d 个动态卡图。" % removed
             self.wb._invalidate_index()
             self.refresh_installed()
@@ -163,7 +183,8 @@ class PackFiles:
             if not target:
                 raise ValueError(note)
             transfer.restore(path, target, mdpro3.target_game(target))
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, zipfile.BadZipFile) as error:
+            _tab_log(f"恢复卡包失败 {path}：{error}")
             QMessageBox.warning(self.wb.panel, "恢复失败", str(error))
             return
         self.wb._invalidate_index()
@@ -173,5 +194,9 @@ class PackFiles:
         from . import transfer
         if QMessageBox.question(self.wb.panel, "彻底删除", "彻底删除 %s 吗？删除后不能恢复。" % os.path.basename(path),
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
-            transfer.purge(path)
+            try:
+                transfer.purge(path)
+            except OSError as error:
+                _tab_log(f"清理卡包回收站失败 {path}：{error}")
+                QMessageBox.warning(self.wb.panel, "清理失败", str(error))
             self.refresh_installed()

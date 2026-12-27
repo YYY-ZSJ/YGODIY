@@ -11,8 +11,10 @@ from PyQt5.QtWidgets import (
 from blocks.catalog import BLOCKS, CATEGORY_ORDER, effect_codes, new
 from .block_editor import KIND_STYLE, slot_fits
 from .guide_art import GuideReader
+from .studio_ui import row as button_row
 
 FOLDER = Path(__file__).with_name("handbook")
+CATALOG_WIDTHS = [318, 590]
 START_SLOTS = {
     "stmt": ("effect", "operation"), "cond": ("effect", "condition"), "cards": ("destroy", "cards"),
     "number": ("recover", "amount"), "filter": ("all", "filter"), "target": ("effect", "target"),
@@ -115,8 +117,10 @@ class CatalogPage(QWidget):
             self.search_index[key] = " ".join(words).casefold()
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 12, 0, 0)
         row = QHBoxLayout()
         self.search = QLineEdit()
+        self.search.setObjectName("finder")
         self.search.setPlaceholderText("找积木，例如 抽卡、取对象、Duel.Draw")
         self.search.setAccessibleName("在积木图鉴中搜索")
         self.search.setClearButtonEnabled(True)
@@ -128,6 +132,7 @@ class CatalogPage(QWidget):
         layout.addLayout(row)
         line = QHBoxLayout()
         self.count = QLabel()
+        self.count.setObjectName("caption")
         self.count.setWordWrap(True)
         self.back = QPushButton("返回上一个积木")
         self.back.hide()
@@ -138,8 +143,12 @@ class CatalogPage(QWidget):
         layout.addLayout(line)
 
         self.list = QListWidget()
+        self.list.setObjectName("chapterList")
         self.list.setAccessibleName("积木搜索结果")
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.list.setTextElideMode(Qt.ElideRight)
         self.reader = GuideReader()
+        self.reader.setObjectName("guideReader")
         self.reader.setAccessibleName("逐块说明")
         self.reader.setOpenLinks(False)
         self.reader.setOpenExternalLinks(False)
@@ -149,10 +158,12 @@ class CatalogPage(QWidget):
         self.split.addWidget(self.reader)
         self.split.setChildrenCollapsible(False)
         self.split.setStretchFactor(1, 1)
-        self.split.setSizes([220, 590])
+        self.split.setSizes(CATALOG_WIDTHS)
         layout.addWidget(self.split, 1)
         self.full = QCheckBox("显示右栏全部可选值")
-        layout.addWidget(self.full)
+        self.try_it = QPushButton("动手练习")
+        self.try_it.setProperty("primary", True)
+        layout.addLayout(button_row(self.full, None, self.try_it))
         self.search.textChanged.connect(self._filter)
         self.category.currentIndexChanged.connect(self._filter)
         self.list.currentItemChanged.connect(self._display)
@@ -164,7 +175,7 @@ class CatalogPage(QWidget):
         orientation = Qt.Vertical if self.width() < 620 else Qt.Horizontal
         if orientation != self.split.orientation():
             self.split.setOrientation(orientation)
-            self.split.setSizes([105, 440] if orientation == Qt.Vertical else [220, 590])
+            self.split.setSizes([105, 440] if orientation == Qt.Vertical else CATALOG_WIDTHS)
 
     def _filter(self, *_):
         words = self.search.text().casefold().split()
@@ -174,11 +185,19 @@ class CatalogPage(QWidget):
                    and all(w in self.search_index[key] for w in words)]
         if words:
             matches.sort(key=lambda k: not all(w in (BLOCKS[k].label+" "+k+" "+BLOCKS[k].hint).casefold() for w in words))
+            from .ai.block_search import search
+            if "".join(words).strip("·「」【】"):
+                found = search(self.search.text(), len(BLOCKS))
+                allowed = set(BLOCKS if not self.slot_filter else slot_options(BLOCKS[self.slot_filter[0]], self.slot_filter[1]))
+                ranked = [m["id"] for m in found["matches"] if m["id"] in allowed
+                          and (not category or BLOCKS[m["id"]].category == category)]
+                matches = list(dict.fromkeys(ranked + matches))
         self.list.blockSignals(True)
         self.list.clear()
         for key in matches:
             b = BLOCKS[key]
             item = QListWidgetItem(f"{b.label}  ·  {b.category}")
+            item.setToolTip(item.text())
             item.setData(Qt.UserRole, key)
             self.list.addItem(item)
         self.list.blockSignals(False)
@@ -190,6 +209,7 @@ class CatalogPage(QWidget):
         if matches:
             self.list.setCurrentRow(0)
         else:
+            self.try_it.hide()
             self.reader.lesson("没有找到匹配的积木。清空搜索词或切换到全部类别，再试「抽卡」「破坏」等动作。若正在查某个槽，可返回上一个积木。", FOLDER)
 
     def _display(self, *_):

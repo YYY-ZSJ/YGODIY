@@ -55,7 +55,7 @@ def required(text):
         if "反转" not in condition and (re.search(r"的场合|为对象|攻击宣言|以下|以上", condition)
                                     or bool(condition.strip(" ，,。")) and re.search(r"才能发动|时(?:可以)?发动", body)):
             keys.append("condition_unmet")
-        if "为对象" in body:
+        if re.search(r"(?<!不)以[^。；，]*为对象", body):
             keys.append("no_target")
         if re.search(r"(?:丢弃|解放|支付|付出|把[^。]*?(?:除外|送去墓地))[^。]*?才能发动", body):
             keys.append("insufficient_cost")

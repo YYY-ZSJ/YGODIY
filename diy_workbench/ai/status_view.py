@@ -57,7 +57,7 @@ class StatusBar(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setStyleSheet("QToolButton{font-size:11px;padding:4px 2px;color:#65728a;}")
+        self.setObjectName("aiFooter")
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(2)

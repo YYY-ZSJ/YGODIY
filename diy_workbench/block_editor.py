@@ -22,8 +22,11 @@ from blocks import catalog
 from blocks.compile import CompileError, check, compile_card
 from blocks.event_timing import can_choose_timing
 from blocks.read import read_full
+from desktop.icons import Badge, decorate
+from .block_row import BlockRow, HOVER_BG
 
 ROLE = Qt.UserRole               # "block" / "slot"
+ROLE_MODES = Qt.UserRole + 2     # 旧工程可能省略空的 modes，保持读写前后一致
 ROLE_NODE = Qt.UserRole + 1      # 积木：自己的选项（不含槽）；槽：(槽名, 接受的类型, 能放几块, 只收哪些积木)
 MIME_NEW = "application/x-ygodiy-block"
 MIME_MOVE = "application/x-ygodiy-move"
@@ -44,7 +47,6 @@ KIND_STYLE = {"hat": ("效果", "#EEEDFE", "#3C3489", "#7F77DD"),
               "ls_hint": ("提示文字", "#F1EFE8", "#554F40", "#887B5D")}
 CATEGORY_KIND = {"效果": "hat", "动作": "stmt", "登记效果": "stmt", "控制": "stmt", "卡片": "cards", "卡片条件": "filter",
                  "数值": "number", "条件": "cond", **catalog.script_palette.CATEGORIES}
-HOVER_BG = "#CFE3F7"
 _ICONS = {}
 
 
@@ -90,7 +92,7 @@ def captioned(combo, text_of, long_only=False):
     lay.addWidget(combo)
     cap = QLabel()
     cap.setWordWrap(True)
-    cap.setStyleSheet("color:#666666;")
+    cap.setObjectName("formHint")
     lay.addWidget(cap)
 
     def update():
@@ -106,6 +108,7 @@ def captioned(combo, text_of, long_only=False):
 
 def wide_tree(tree):
     """列表里的长文字不截成省略号：列宽跟着内容，太长时出现横向滚动条。"""
+    tree.setItemDelegate(BlockRow(tree))
     tree.setTextElideMode(Qt.ElideNone)
     tree.header().setStretchLastSection(False)
     tree.header().setSectionResizeMode(0, QHeaderView.ResizeToContents)
@@ -144,10 +147,12 @@ class Palette(QTreeWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName("blockPalette")
         self.setHeaderLabel("全部积木")       # 顶上写着现在显示的是哪些（选中槽时只显示放得进去的）
         self.setDragEnabled(True)
         self.setDragDropMode(QAbstractItemView.DragOnly)
         self.setMinimumWidth(170)           # 不让分隔条把积木栏挤成一个字宽
+        self.setIndentation(14)
         wide_tree(self)
         for cat in catalog.CATEGORY_ORDER:
             top = QTreeWidgetItem([cat])
@@ -161,11 +166,8 @@ class Palette(QTreeWidget):
                 if b.category == cat:
                     it = QTreeWidgetItem([b.label])
                     it.setData(0, ROLE_NODE, b.key)
-                    _, bg, fg, _ = KIND_STYLE[b.kind]
                     it.setToolTip(0, "%s（%s）" % (b.hint or b.label, KIND_STYLE[b.kind][0]))
                     it.setIcon(0, kind_icon(b.kind))
-                    it.setBackground(0, QBrush(QColor(bg)))
-                    it.setForeground(0, QBrush(QColor(fg)))
                     top.addChild(it)
             top.setExpanded(cat not in catalog.script_palette.CATEGORIES)
 
@@ -198,7 +200,7 @@ class Palette(QTreeWidget):
             top.setHidden(not any_fit)
             top.setExpanded(any_fit)
         accepts = slot_data[1]
-        self.setHeaderLabel("能放进「%s」的：%s（双击放进去）" % (slot_label, KIND_STYLE[accepts][0]))
+        self.setHeaderLabel("%s  ·  双击添加%s" % (slot_label, KIND_STYLE[accepts][0]))
         if first is not None:
             self.setCurrentItem(first)
             self.scrollToItem(first, QAbstractItemView.PositionAtTop)
@@ -206,7 +208,7 @@ class Palette(QTreeWidget):
 
     def focus_block(self, key):
         """右边选中一块积木：显示全部，跳到这块积木在积木栏里的位置。"""
-        self.show_all("全部积木（选中的是「%s」）" % catalog.BLOCKS[key].label)
+        self.show_all("全部积木  ·  双击添加")
         for top, it in self.blocks():
             if it.data(0, ROLE_NODE) == key:
                 top.setExpanded(True)
@@ -234,8 +236,9 @@ class BlockTree(QTreeWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName("blockTree")
         self.setHeaderHidden(True)
-        self.setIndentation(22)
+        self.setIndentation(18)
         wide_tree(self)
         self.setDragEnabled(True)
         self.setAcceptDrops(True)
@@ -293,16 +296,21 @@ class BlockTree(QTreeWidget):
         it = QTreeWidgetItem()
         it.setData(0, ROLE, "block")
         it.setData(0, ROLE_NODE, _fields_of(node))
+        if node["block"] == "effect":
+            it.setData(0, ROLE_MODES, "modes" in node)
         it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled)
         self.paint(it)
         for name, label, accepts, count, only in b.slots:
-            slot = QTreeWidgetItem(["%s（%s）" % (label, slot_hint(accepts, only))])
+            caption = label.split("（", 1)[0]
+            if name == "twice_when":
+                caption = "允许第 2 次发动的条件"
+            if "可空" in label or "可以空着" in label or name == "modes":
+                caption += "  ·  可选"
+            slot = QTreeWidgetItem([caption])
+            slot.setToolTip(0, label + "\n" + slot_hint(accepts, only))
             slot.setData(0, ROLE, "slot")
             slot.setData(0, ROLE_NODE, (name, accepts, count, tuple(only or ())))
             slot.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-            f = slot.font(0)
-            f.setItalic(True)
-            slot.setFont(0, f)
             self.paint_slot(slot)
             it.addChild(slot)
             for child in node.get(name, []):
@@ -324,8 +332,7 @@ class BlockTree(QTreeWidget):
         accepts = slot.data(0, ROLE_NODE)[1]
         slot.setIcon(0, kind_icon(accepts, hollow=True))
         slot.setBackground(0, QBrush())
-        slot.setForeground(0, QBrush(QColor(KIND_STYLE[accepts][3])))
-        slot.setToolTip(0, "这里放「%s」积木：和这个空心色块同色的那种" % KIND_STYLE[accepts][0])
+        slot.setForeground(0, QBrush(QColor(KIND_STYLE[accepts][2])))
 
     def restyle(self, it):
         if it.data(0, ROLE) == "slot":
@@ -339,7 +346,7 @@ class BlockTree(QTreeWidget):
             slot = it.child(i)
             name = slot.data(0, ROLE_NODE)[0]
             node[name] = [self.to_node(slot.child(j)) for j in range(slot.childCount())]
-        if node.get("block") == "effect" and not node.get("modes"):
+        if node.get("block") == "effect" and not node.get("modes") and not it.data(0, ROLE_MODES):
             node.pop("modes", None)
         return node
 
@@ -565,7 +572,11 @@ class FieldPanel(QWidget):
         self.counters = None
         self.tokens = None
         self.setcode_actions = None
+        self.setObjectName("blockFields")
+        self.setAttribute(Qt.WA_StyledBackground, True)
         self.form = QFormLayout(self)
+        self.form.setContentsMargins(15, 14, 15, 14)
+        self.form.setVerticalSpacing(10)
         # 窄的时候长标签放到选项上面一行，不和下拉框挤在一起
         self.form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         self.form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
@@ -578,16 +589,30 @@ class FieldPanel(QWidget):
             self.form.removeRow(0)
         self.item = it if it is not None and it.data(0, ROLE) == "block" else None
         if self.item is None:
-            self.form.addRow(QLabel("选中一块积木，在这里改它的选项。"))
+            self.form.addRow(Badge("add" if it is not None else "options", 28))
+            title = QLabel("添加积木" if it is not None else "调整参数")
+            title.setObjectName("formTitle")
+            self.form.addRow(title)
+            if it is not None:
+                message = it.toolTip(0) + "\n\n左侧已筛选出可以放在这里的积木，双击即可加入。"
+            elif tree.topLevelItemCount():
+                message = "在效果树中选中积木，在这里修改它的参数。"
+            else:
+                message = "在左侧双击「会发动的效果」，然后选择它的发动时机与处理。"
+            hint = QLabel(message)
+            hint.setObjectName("formHint")
+            hint.setWordWrap(True)
+            self.form.addRow(hint)
             return
         node = self.item.data(0, ROLE_NODE)
         b = catalog.BLOCKS[node["block"]]
-        title = QLabel("<b>%s</b>" % b.label)
+        title = QLabel(b.label)
+        title.setObjectName("formTitle")
         self.form.addRow(title)
         if b.hint:
             hint = QLabel(b.hint)
             hint.setWordWrap(True)
-            hint.setStyleSheet("color:#666666;")
+            hint.setObjectName("formHint")
             self.form.addRow(hint)
         managed_token = b.key == "create_token" and self.tokens is not None
         if managed_token:
@@ -755,17 +780,24 @@ class BlockEditor(QWidget):
     edited = pyqtSignal()
     script_requested = pyqtSignal(str)
     guide_requested = pyqtSignal(str)
+    assist_requested = pyqtSignal(str)
+    recipe_requested = pyqtSignal(str)
 
     def __init__(self, parent=None, embedded=False):
         super().__init__(parent)
         self.embedded = embedded
+        self.handwritten = False
         self.history = []
         root = QVBoxLayout(self)
         bar = QHBoxLayout()
-        for text, slot in (("删除选中的积木", lambda: self.tree.remove_current()), ("撤销", self.undo)):
-            b = QPushButton(text)
-            b.clicked.connect(slot)
-            bar.addWidget(b)
+        self.undo_button = decorate(QPushButton("撤销"), "undo")
+        self.undo_button.setToolTip("撤销上一次积木修改  Ctrl+Z")
+        self.undo_button.clicked.connect(self.undo)
+        self.remove_button = decorate(QPushButton("删除所选"), "bin")
+        self.remove_button.setToolTip("删除选中的积木  Delete")
+        self.remove_button.clicked.connect(lambda: self.tree.remove_current())
+        bar.addWidget(self.undo_button)
+        bar.addWidget(self.remove_button)
         if embedded:
             from PyQt5.QtWidgets import QMenu
             script_menu = QMenu(self)
@@ -775,15 +807,18 @@ class BlockEditor(QWidget):
                 action.triggered.connect(lambda _, key=key: self.script_requested.emit(key))
                 if key == "restore":
                     self.restore_script = action
-            button = QPushButton("脚本积木")
+            button = decorate(QPushButton("脚本积木"), "code")
             button.setMenu(script_menu)
             bar.addWidget(button)
-            guide_button = QPushButton("积木入门")
+            guide_button = decorate(QPushButton("积木入门"), "book")
             guide_button.setToolTip("打开教学模式。选中积木按 F1 可直接查它的用法")
             guide_button.clicked.connect(lambda: self.guide_requested.emit(""))
             help_key = QShortcut(QKeySequence("F1"), self, self._explain_selected)
             help_key.setContext(Qt.WidgetWithChildrenShortcut)
             bar.addWidget(guide_button)
+            legend_button = decorate(QPushButton("颜色说明"), "palette")
+            legend_button.setCheckable(True)
+            bar.addWidget(legend_button)
         bar.addStretch(1)
         self.status = QLabel()
         bar.addWidget(self.status)
@@ -792,9 +827,13 @@ class BlockEditor(QWidget):
         self.legend.setWordWrap(True)
         self.legend.setTextFormat(Qt.RichText)
         root.addWidget(self.legend)
+        if embedded:
+            self.legend.hide()
+            legend_button.toggled.connect(self.legend.setVisible)
         split = QSplitter(Qt.Horizontal)
         split.setChildrenCollapsible(False)          # 分隔条拖不没任何一栏
         self.palette = Palette()
+        self.palette.setToolTip("双击或拖动积木来添加。选中积木后按 F1 查看用法。")
         self.tree = BlockTree()
         self.tree.setMinimumWidth(260)
         self.fields = FieldPanel()
@@ -802,12 +841,15 @@ class BlockEditor(QWidget):
         self.field_scroll = QScrollArea()
         self.field_scroll.setWidgetResizable(True)
         self.field_scroll.setWidget(self.fields)
+        self.fields.setAutoFillBackground(False)
         self.field_scroll.setMinimumHeight(140)
-        self.field_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.field_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.right = None
         self.hsplit = split
         self.wide = False
-        split.addWidget(self.palette)
+        from .block_tools import BlockTools
+        self.tools = BlockTools(self)
+        split.addWidget(self.tools)
         if embedded:                       # 工作台右栏窄：选项放在积木列表下面
             right = QSplitter(Qt.Vertical)
             right.setChildrenCollapsible(False)
@@ -837,7 +879,15 @@ class BlockEditor(QWidget):
         vsplit.addWidget(self.tabs)
         vsplit.setSizes([520, 200])
         if embedded:
+            from .effect_start import EffectStart
             self.tabs.hide()
+            self.tree.setHeaderLabel("效果积木  ·  选中一块即可调整参数")
+            self.tree.setHeaderHidden(False)
+            self.start = EffectStart(self, vsplit)
+            self.choose_example = QPushButton("选择起步示例")
+            self.choose_example.clicked.connect(lambda: self.start.reveal(True))
+            bar.insertWidget(0, self.choose_example)
+            root.addWidget(self.start, 1)
             root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(vsplit, 1)
         self.palette.itemDoubleClicked.connect(self._palette_double)
@@ -849,6 +899,8 @@ class BlockEditor(QWidget):
         QShortcut(QKeySequence.Undo, self, self.undo)
         QShortcut(QKeySequence.Delete, self.tree, self.tree.remove_current)
         self.fields.show_item(self.tree, None)
+        self.tree.itemSelectionChanged.connect(lambda: self.remove_button.setEnabled(bool(self.tree.selectedItems())))
+        self.remove_button.setEnabled(False)
 
     def _explain_selected(self):
         item = self.tree.currentItem()
@@ -866,10 +918,7 @@ class BlockEditor(QWidget):
         if it is None:
             self.palette.show_all()
         elif it.data(0, ROLE) == "slot":
-            data = it.data(0, ROLE_NODE)
-            owner = catalog.BLOCKS[it.parent().data(0, ROLE_NODE)["block"]]
-            label = next((sl[1] for sl in owner.slots if sl[0] == data[0]), data[0]).split("（")[0]
-            self.palette.focus_slot(data, label)
+            self.palette.focus_slot(it.data(0, ROLE_NODE), it.text(0))
         else:
             self.palette.focus_block(it.data(0, ROLE_NODE)["block"])
 
@@ -897,7 +946,7 @@ class BlockEditor(QWidget):
         if not self.wide:
             return
         total = sum(self.hsplit.sizes())
-        sizes = [int(total * 0.2), int(total * 0.45), int(total * 0.35)]
+        sizes = [int(total * 0.22), int(total * 0.45), int(total * 0.33)]
         self.hsplit.setSizes([sizes[0], 0, sizes[1], sizes[2]])   # 第二个是藏起来的上下分栏
 
     def fit_fields(self):
@@ -925,6 +974,7 @@ class BlockEditor(QWidget):
 
     def load(self, card):
         self.tree.load(card)
+        self.fields.show_item(self.tree, self.tree.currentItem())
         self.history = [json.dumps(card, ensure_ascii=False)]
         self.refresh(record=False)
 
@@ -943,7 +993,9 @@ class BlockEditor(QWidget):
         if record:
             self.history.append(json.dumps(card, ensure_ascii=False))
             self.edited.emit()
+        self.undo_button.setEnabled(len(self.history) > 1)
         if self.embedded:
+            self.start.sync(bool(card["effects"]) or self.handwritten)
             return
         desc, pdesc = read_full(card)
         self.zh.setPlainText(desc + ("\n\n【灵摆效果】\n" + pdesc if pdesc else ""))

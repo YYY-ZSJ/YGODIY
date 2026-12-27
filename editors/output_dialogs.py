@@ -1,7 +1,6 @@
 """批量导出、图层位置与输出设置。"""
 
 import os
-from collections import defaultdict
 from typing import TYPE_CHECKING
 
 from PIL import Image
@@ -16,6 +15,7 @@ from PyQt5.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QProgressBar,
     QProxyStyle,
     QPushButton,
@@ -77,32 +77,39 @@ class BatchDialog(QDialog):
 
         self.progress_bar.setFormat(f'0/{total}')
 
-        name_dict = defaultdict(int)
+        from editors.tab_export import _dedup_export_base, _safe_path_component, existing_images
+        extension = ".jpg" if self.parent_app.output_format else ".png"
+        try:
+            names = existing_images(self, res_path, extension)
+        except OSError as error:
+            QMessageBox.warning(self, "批量制卡", str(error))
+            return
+        if names is None:
+            return
+        failures = []
         for i, cardpass in enumerate(line_list):
             self.parent_app.card_pass_edit.setText(cardpass)
             self.parent_app.fetch_info()
-            file_name = ''
-            file_name = os.path.join(res_path, f'{cardpass}.png')
             if self.parent_app.info_fetcher.valid:
                 self.parent_app.after_info_fetch()
                 if self.parent_app.output_name == 0:
                     file_name = clean_filename(self.parent_app.card_name_edit.text())
                 else:
                     file_name = remove_leading_zeros(self.parent_app.card_pass_edit.text())
-                name_dict[file_name] += 1
-                if name_dict[file_name] > 1:
-                    file_name = file_name + f'({name_dict[file_name] - 1})'
-
-                if self.parent_app.output_format == 0:
-                    file_name = os.path.join(res_path, f'{file_name}.png')
-                else:
-                    file_name = os.path.join(res_path, f'{file_name}.jpg')
-                self.parent_app.save_image(file_name)
+                base = _dedup_export_base(_safe_path_component(file_name, cardpass), names)
+                path = os.path.join(res_path, base + extension)
+                if not self.parent_app.save_image(path):
+                    failures.append(path)
+            else:
+                failures.append(f"未找到卡号 {cardpass}")
 
             self.progress_bar.setValue(i + 1)
             self.progress_bar.setFormat(f'{i + 1}/{total}')
 
             QApplication.processEvents()
+        if failures:
+            message = f"已导出 {total - len(failures)} 张卡片，失败 {len(failures)} 张。"
+            QMessageBox.warning(self, "批量制卡", "\n".join([message, *failures[:3]]))
 
 class OverFrameSettingDialog(QDialog):
     def __init__(self, parent: 'OTCGWidget' = None):

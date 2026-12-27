@@ -43,6 +43,18 @@ def _number(node, path, item):
 
 def _actions(effect, spec, root):
     criteria = spec["criteria"]
+    if spec["limit"] == 1 and len(spec["limits"]) == 1 and re.fullmatch(
+            r"(?:这个|该)?卡名的(?:[①-⑳]的?)?效果[1一]回合只能使用[1一]次", spec["limits"][0]):
+        if effect.get("limit") in ("", "card") and effect.get("limit_n", 1) == 1:
+            yield _change(root, {"limit": effect["limit"]}, {"limit": "name"}, "同名卡共用一次，每张分别计数会允许多用")
+    operations = effect.get("operation", [])
+    flow = [c for c in criteria if c["kind"] not in ("self_attack", "pay_lpcost")]
+    if (len(operations) == 1 and operations[0]["block"] == "draw"
+            and [c["kind"] for c in flow] == ["draw", "discard"] and flow[1].get("relation") == "之后"
+            and not any(c["player"] for c in flow) and 0 < flow[1]["value"] <= flow[0]["value"] <= 40):
+        from blocks.recipes import draw_discard
+        after = draw_discard(flow[0]["value"], flow[1]["value"])[1]
+        yield _change(root + ".operation.1", None, after, "在成功抽卡后补上丢弃手卡的处理", "insert")
     for slot in ("cost", "operation"):
         nodes = effect.get(slot, [])
         for index, node in enumerate(nodes):
@@ -56,7 +68,7 @@ def _actions(effect, spec, root):
             elif key in NEGATIONS.values() and effect.get("event") == "chaining":
                 for item in criteria:
                     wanted = NEGATIONS.get(item["kind"])
-                    if wanted and key != wanted:
+                    if wanted and key != wanted and len([c for c in criteria if c["kind"] in NEGATIONS]) == 1:
                         yield _change(path, node, new(wanted), item["label"], "replace")
             elif key == "rank_up" and "超量" in spec["operation"]:
                 expected = "no" if re.search("原有.*素材.*送去墓地", spec["operation"]) else (
@@ -110,7 +122,8 @@ def corrected(document, effect):
     model = candidate["diy"]["blocks"]
     for change in changes:
         patch(model, change["path"], change["op"], change["value"], change["expected"])
-    candidate["diy"]["blocks"] = validate_tree(model, model, custom_nodes(model))
+    # 校验整棵树，保留旧工程中未编辑的节点及省略的默认值。
+    validate_tree(model, model, custom_nodes(model))
     result = generate(copy.deepcopy(candidate))
     if result.error or any(level == "错误" for level, _ in result.issues):
         raise ValueError(result.error or "局部修正后仍有编译错误，请先检查其他提示。")

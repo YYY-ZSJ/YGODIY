@@ -1,4 +1,4 @@
-"""AI 区域的字体；不修改应用或其他模式的字体。"""
+"""伊格尼斯面板的字体、图标与主题样式。"""
 
 import os
 from pathlib import Path
@@ -26,7 +26,7 @@ def action_icon(name):
     pixmap.fill(Qt.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.Antialiasing)
-    painter.setPen(QPen(QColor("#526681"), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.setPen(QPen(QColor("#788aa6"), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     if name == "new":
         painter.drawRoundedRect(3, 3, 16, 14, 4, 4)
         painter.drawLine(6, 17, 6, 20)
@@ -58,3 +58,42 @@ def apply_control_fonts(widget):
         if parent is not None and parent.objectName() == "ai_code_text":
             continue
         child.setFont(font)
+
+
+PANEL_STYLE = """
+QDialog#aiSettings, QDialog#aiSettings QLabel, QDialog#aiSettings QCheckBox {background:$base; color:$ink;}
+QWidget#ai_panel {background:$surface; color:$ink;}
+QWidget#ai_panel QToolButton {background:transparent; padding:5px; color:$muted; border:0; font-size:14px;}
+QWidget#ai_panel QToolButton:hover {background:$soft; color:$accent;}
+QWidget#ai_panel QToolButton#aiOption {padding:4px 7px; border:1px solid $line; background:$paper;}
+QWidget#ai_panel QToolButton#aiOption:checked, QWidget#ai_panel QToolButton#aiOption:hover {
+    background:$soft; border-color:$accent; color:$accent;
+}
+QWidget#ai_panel QToolButton QLabel {color:$ink; font-size:14px;}
+QWidget#ai_panel QLabel#aiTitle {color:$ink; font-size:19px; font-weight:bold;}
+QWidget#ai_panel QLabel#aiHint, QWidget#ai_panel QLabel#aiCard {color:$muted; font-size:13px;}
+QWidget#ai_panel QLabel#aiStatus {color:$muted; font-size:12px; padding:3px;}
+QWidget#ai_panel QLabel#aiCaption {color:$muted; font-size:11px;}
+QPushButton#aiExample {text-align:left; background:$paper; color:$ink; border:1px solid $line;
+    border-radius:10px; padding:11px 15px; font-size:14px;}
+QPushButton#aiExample:hover, QPushButton#aiExample:focus {background:$soft; color:$accent; border-color:$accent;}
+QPushButton#aiFocus {color:$accent; background:$soft; padding:5px; border:1px solid $accent;}
+QFrame#ai_input_box {background:$paper; border:1px solid $line; border-radius:13px;}
+QPlainTextEdit#aiPrompt {background:transparent; color:$ink; padding:2px; border:0; font-size:14px;}
+QPushButton#aiSend {background:$primary; color:white; padding:6px 12px; border:0; border-radius:8px; font-weight:bold;}
+QPushButton#aiSend:hover {background:$pressed;}
+QPushButton#aiSend:disabled {background:$disabled;}
+QWidget#ai_panel QWidget#aiFooter QToolButton {font-size:11px; padding:4px 2px; color:$muted;}
+QWidget#ai_panel QFrame#ai_bubble {background:$paper; border:1px solid $line; border-radius:12px;}
+QWidget#ai_panel QFrame#ai_bubble[player="true"] {background:$soft;}
+QWidget#ai_panel QFrame#ai_bubble QLabel {color:$ink;}
+QTextBrowser#aiMarkdown {background:transparent; border:0; padding:0; color:$ink;}
+QFrame#ai_code {background:$surface; border:1px solid $line; border-radius:8px;}
+QPlainTextEdit#ai_code_text {color:$ink;}
+QPushButton#aiCopy {border:0; color:$accent; background:transparent; padding:3px 7px;}
+QWidget#ai_panel QLabel#aiTask {color:$accent; background:$soft; border-radius:7px; padding:5px 9px; font-size:12px;}
+QWidget#ai_panel QToolButton#aiEventsButton {padding:3px;}
+QPlainTextEdit#aiEvents, QFrame#aiReasoning {background:$base; color:$muted; border:0; border-radius:7px; padding:4px;}
+QWidget#ai_panel QFrame#aiReasoning QToolButton {font-size:12px; text-align:left;}
+QFrame#aiReasoning QPlainTextEdit {font-size:12px; color:$muted; background:transparent; border:0; padding:4px;}
+"""

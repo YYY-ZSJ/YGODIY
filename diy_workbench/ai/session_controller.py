@@ -43,6 +43,10 @@ class Sessions(QObject):
         ctl.record = record
         ctl.changes.bind_record(record)
         self.panel.show_session(ctl.tab, record)
+        if ctl.waiting_focus:
+            from .focus import attach
+            pending, ctl.waiting_focus = ctl.waiting_focus, None
+            attach(ctl, *pending)
         self.location()
         self.panel.set_busy(ctl.worker is not None, True)
         if ctl.worker is None and ctl.loaded and not ctl._configuration_note():

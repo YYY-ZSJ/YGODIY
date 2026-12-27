@@ -80,7 +80,7 @@ def _parameter(block, name, kind, option, value, path):
     raise ValueError("%s：积木%s的参数%s无效（%r）；%s。" % (path, block.label, name, value, expected))
 
 
-def validate_tree(model, previous=None, custom=(), counter_names=None):
+def validate_tree(model, previous=None, custom=(), counter_names=None, *, fragment=False):
     if not isinstance(model, dict) or model.get("schema") != SCHEMA or not isinstance(model.get("effects"), list):
         raise ValueError('model：必填schema="ygodiy-blocks/0.3"与effects数组，例如{"schema":"ygodiy-blocks/0.3","effects":[]}。')
     retained = {key: copy.deepcopy(value) for key, value in (previous or {}).items() if key not in ("schema", "effects")}
@@ -104,7 +104,7 @@ def validate_tree(model, previous=None, custom=(), counter_names=None):
                 raise ValueError(path + "：自定义 Lua 判断请用 write_custom_lua 或在积木编辑器中手动填写。")
             raise ValueError(path + "：自定义 Lua 只能用write_custom_lua写入，这里只能原样保留已有的。")
         block = BLOCKS[node["block"]]
-        if (slot is None and block.kind != "hat") or (slot is not None and not fits(slot, block.key)):
+        if (slot is None and not fragment and block.kind != "hat") or (slot is not None and not fits(slot, block.key)):
             expected = slot[2] if slot else "hat"
             if slot and slot[4]:
                 expected += "，限定积木=" + ",".join(slot[4])

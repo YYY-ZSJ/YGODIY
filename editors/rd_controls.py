@@ -20,7 +20,6 @@ from customComponents import (
     ColorButton,
     QLineEdit,
     QTextEdit,
-    RoundedButton,
     StarButton,
     ToggleButton,
 )
@@ -305,7 +304,7 @@ def effect_and_numbers(editor):
     validator = QRegularExpressionValidator(regular_exp, editor.card_pass_edit)
     editor.card_pass_edit.setValidator(validator)
 
-    editor.card_pass_btn = RoundedButton(text='检索', width=60, height=25)
+    editor.card_pass_btn = QPushButton('检索')
     editor.card_pass_btn.clicked.connect(editor.on_pass_btn_clicked)
     card_pass_hbox.addWidget(editor.card_pass_label)
     card_pass_hbox.addWidget(editor.card_pass_edit)
@@ -320,7 +319,7 @@ def effect_and_numbers(editor):
     validator = QRegularExpressionValidator(regular_exp, editor.card_pack_edit)
     editor.card_pack_edit.setValidator(validator)
     editor.card_pack_edit.textChanged.connect(editor.update_card_pack)
-    editor.random_btn = RoundedButton(text='随机一卡', width=80, height=25)
+    editor.random_btn = QPushButton('随机一卡')
     editor.random_btn.clicked.connect(editor.random_card)
     card_pack_hbox.addWidget(editor.card_pack_label)
     card_pack_hbox.addWidget(editor.card_pack_edit)

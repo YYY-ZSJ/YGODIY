@@ -5,28 +5,31 @@ from functools import lru_cache
 from PyQt5.QtCore import QAbstractTableModel, QModelIndex, Qt, pyqtSignal
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QBoxLayout, QComboBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMenu, QPushButton, QSpinBox, QTableView, QTabWidget, QVBoxLayout, QWidget,
+    QAbstractItemView, QComboBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QListWidget, QMenu, QPushButton, QSpinBox, QTableView, QTabWidget, QVBoxLayout, QWidget,
 )
 
-GREEN, RED, ORANGE, GREY = "#2c6e2f", "#b3261e", "#9a5a00", "#666666"
+from desktop.icons import decorate
+from desktop.palettes import theme_for
+from .result_colors import ResultItem, mark_role, result_label
+
+GREEN, RED, GREY = "success", "error", "muted"
 
 
 def _section(title):
     frame = QFrame()
-    frame.setObjectName("diy_section")
-    frame.setStyleSheet("QFrame#diy_section{background:#ffffff;border:1px solid #c9c9c9;}")
+    frame.setObjectName("cardSection")
     box = QVBoxLayout(frame)
-    box.setContentsMargins(10, 8, 10, 10)
+    box.setContentsMargins(14, 12, 14, 13)
     if title:
         label = QLabel(title)
-        label.setStyleSheet("font-weight:bold;font-size:15px;")
+        label.setObjectName("formTitle")
         box.addWidget(label)
     return frame, box
 
 
 class PackTableModel(QAbstractTableModel):
-    headers = ("卡号", "卡名", "种类", "字段", "效果", "卡面文字", "检查")
+    headers = ("卡号", "卡名", "种类", "字段", "生效脚本", "文字对照", "检查")
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -62,16 +65,20 @@ class PackTableModel(QAbstractTableModel):
         if role == Qt.DisplayRole:
             return value
         if role == Qt.BackgroundRole and (clash or row[7]):
-            return QColor("#fde7e5" if clash else "#eaf2fa")
+            theme = theme_for(self.parent())
+            return QColor(theme.trouble if clash else theme.soft)
         if role == Qt.ToolTipRole and clash:
             return row[8]
+        if role == Qt.ToolTipRole and col == 5:
+            return "对照卡面、设计稿与积木规范文本。双击查看效果页。"
         if role == Qt.ForegroundRole:
+            theme = theme_for(self.parent())
             if clash or col == 6 and value.startswith("×"):
-                return QColor(RED)
+                return QColor(theme.error)
             if col == 5:
-                return QColor(GREEN if value == "一致" else ORANGE if value == "不同" else GREY)
+                return QColor(theme.success if value == "一致" else theme.warning if value.startswith("不同") else theme.muted)
             if col == 6:
-                return QColor(GREEN if value.startswith("√") else GREY)
+                return QColor(theme.success if value.startswith("√") else theme.muted)
 
 
 class PackPage(QWidget):
@@ -86,17 +93,51 @@ class PackPage(QWidget):
     find_setcode = pyqtSignal()              # 查找字段（官方 + 已装扩展包里的自创字段）
     recheck = pyqtSignal()                   # 重新读一遍 MDPro3 里已有的卡号和字段
     reset_target = pyqtSignal()
+    installed_requested = pyqtSignal()
+    operation_finished = pyqtSignal(str, bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._loading = False
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(8)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(10)
+        root.addWidget(self._actions())
+        self.name_tabs = QTabWidget()
+        self.name_tabs.addTab(self._overview(), "卡片一览")
+        self.name_tabs.addTab(self._settings(), "卡号与设置")
+        self._extras()
+        root.addWidget(self.name_tabs, 1)
+        root.addWidget(self._destination())
 
-        frame, box = _section("卡片一览")
+    def _actions(self):
+        frame, box = _section("")
+        actions = QHBoxLayout()
+        title = QLabel("卡包管理")
+        title.setObjectName("formTitle")
+        actions.addWidget(title, 1)
+        load = decorate(QPushButton("导入工程"), "import")
+        load.clicked.connect(lambda: self.transfer_requested.emit("import"))
+        save = decorate(QPushButton("保存整个工程"), "save")
+        save.setToolTip("导出一个包含整个卡包的 .ydiy 工程文件，可在其他电脑继续编辑")
+        save.clicked.connect(lambda: self.transfer_requested.emit("export_pack"))
+        installed = decorate(QPushButton("已安装卡包"), "pack")
+        installed.clicked.connect(self.installed_requested.emit)
+        actions.addWidget(load)
+        actions.addWidget(save)
+        actions.addWidget(installed)
+        box.addLayout(actions)
+        self.code_status = QLabel()
+        self.code_status.setWordWrap(True)
+        box.addWidget(self.code_status)
+        return frame
+
+    def _overview(self):
+        frame, box = _section("")
         self.overview_note = QLabel()
-        self.overview_note.setStyleSheet("color:%s;" % GREY)
+        self.overview_note.setWordWrap(True)
+        self.overview_note.setTextFormat(Qt.PlainText)
+        self.overview_note.setObjectName("formHint")
         box.addWidget(self.overview_note)
         self.table = QTableView()
         self.table_model = PackTableModel(self.table)
@@ -109,17 +150,20 @@ class PackPage(QWidget):
         self.table.horizontalHeader().setResizeContentsPrecision(0)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.doubleClicked.connect(lambda index: self.card_selected.emit(index.row()))
-        self.table.setMinimumHeight(170)
+        self.table.setMinimumHeight(150)
+        self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setDefaultSectionSize(38)
+        self.table.horizontalHeader().setMinimumSectionSize(90)
         box.addWidget(self.table, 1)
-        tip = QLabel("双击一行：切到那张卡的效果页")
-        tip.setStyleSheet("color:%s;" % GREY)
+        tip = QLabel("双击一行编辑这张卡的效果。卡号冲突时，可在「卡号与设置」中重新分配。")
+        tip.setObjectName("formHint")
+        tip.setWordWrap(True)
         box.addWidget(tip)
-        root.addWidget(frame, 1)
+        return frame
 
-        row = QHBoxLayout()
-        self.settings_row = row
-        row.setSpacing(8)
-        frame, box = _section("卡包设置")
+    def _settings(self):
+        frame, box = _section("卡号与导出设置")
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         self.pack_name = QLabel()
@@ -148,7 +192,7 @@ class PackPage(QWidget):
         codes.addWidget(QLabel("从"))
         self.code_start = QSpinBox()
         self.code_start.setRange(1, 268435455)
-        self.code_start.setMinimumWidth(110)
+        self.code_start.setMinimumWidth(148)
         self.code_start.valueChanged.connect(self._emit_settings)
         codes.addWidget(self.code_start)
         codes.addWidget(QLabel("起，每张间隔"))
@@ -165,19 +209,15 @@ class PackPage(QWidget):
         codes.addWidget(recheck)
         codes.addStretch(1)
         grid.addLayout(codes, 3, 1)
-        # 核查：这个卡包要用的卡号在 MDPro3 里有没有被占用（官方卡、已装的别的扩展包）
-        self.code_status = QLabel()
-        self.code_status.setWordWrap(True)
-        grid.addWidget(self.code_status, 4, 1)
         note = QLabel("卡号会写进卡面的卡密。隔开 100 是为了不让两张卡共用「1回合1次」的次数。")
         note.setWordWrap(True)
-        note.setStyleSheet("color:%s;" % GREY)
+        note.setObjectName("formHint")
         grid.addWidget(note, 5, 1)
         box.addLayout(grid)
         box.addStretch(1)
-        row.addWidget(frame, 3)
+        return frame
 
-        self.name_tabs = QTabWidget()
+    def _extras(self):
         frame, box = _section("")
         self.setnames = QListWidget()
         self.setnames.setMaximumHeight(110)
@@ -202,7 +242,7 @@ class PackPage(QWidget):
         hint = QLabel("官方字段（如「罪宝」）和已装扩展包里的字段不用在这里新建：点「查找字段」按名字找，双击就加到当前卡上。"
                       "新建时可指定编号，留空会自动分配。双击已有字段可修改编号和名称。")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color:%s;" % GREY)
+        hint.setObjectName("formHint")
         box.addWidget(hint)
         box.addStretch(1)
         from .counter_widgets import CounterList
@@ -212,13 +252,13 @@ class PackPage(QWidget):
         from .token_widgets import TokenPicker
         self.token_list = TokenPicker()
         self.name_tabs.addTab(self.token_list, "衍生物")
-        row.addWidget(self.name_tabs, 2)
-        root.addLayout(row)
 
-        frame, box = _section("导出")
+    def _destination(self):
+        frame, box = _section("")
         top = QHBoxLayout()
         self.target = QLabel()
         self.target.setWordWrap(True)
+        self.target.setObjectName("formHint")
         top.addWidget(self.target, 1)
         change = QPushButton("更改…")
         change.clicked.connect(self.change_target.emit)
@@ -227,15 +267,10 @@ class PackPage(QWidget):
         top.addWidget(change)
         top.addWidget(reset)
         box.addLayout(top)
-        actions = self.export_row = QHBoxLayout()
-        files = QHBoxLayout()
         outputs = QHBoxLayout()
-        actions.addLayout(files)
-        actions.addLayout(outputs, 1)
-        for text, action in (("导入卡片或卡包…", "import"), ("导出这张卡…", "export_card"), ("导出这个卡包…", "export_pack")):
-            button = QPushButton(text)
-            button.clicked.connect(lambda _, a=action: self.transfer_requested.emit(a))
-            files.addWidget(button)
+        card = QPushButton("另存单卡工程")
+        card.clicked.connect(lambda: self.transfer_requested.emit("export_card"))
+        outputs.addWidget(card)
         text_button = QPushButton("导出文字")
         text_menu = QMenu(text_button)
         text_menu.addAction("这张卡…", lambda: self.transfer_requested.emit("text_card"))
@@ -244,27 +279,18 @@ class PackPage(QWidget):
         outputs.addWidget(text_button)
         only = QPushButton("另存 .ypk / .cdb…")
         only.clicked.connect(lambda: self.export_requested.emit(False))
-        self.export_button = QPushButton("导出并装进 MDPro3")
-        self.export_button.setStyleSheet("QPushButton{background:#2f7fc4;border:1px solid #23669f;border-radius:3px;"
-                                         "color:#ffffff;padding:6px 16px;font-weight:bold;}"
-                                         "QPushButton:disabled{background:#9dbfdc;}")
+        self.export_button = decorate(QPushButton("导出并安装到 MDPro3"), "export", "white")
+        self.export_button.setProperty("action", "main")
         self.export_button.clicked.connect(lambda: self.export_requested.emit(True))
         outputs.addWidget(only)
         outputs.addStretch(1)
         outputs.addWidget(self.export_button)
-        box.addLayout(actions)
+        box.addLayout(outputs)
         self.results = QListWidget()
-        self.results.setMinimumHeight(110)
+        self.results.setMaximumHeight(102)
+        self.results.hide()
         box.addWidget(self.results)
-        root.addWidget(frame)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        for row in (self.settings_row, self.export_row):
-            needed = sum(row.itemAt(i).minimumSize().width() for i in range(row.count())) + row.spacing()
-            direction = QBoxLayout.LeftToRight if row.contentsRect().width() >= needed else QBoxLayout.TopToBottom
-            if row.direction() != direction:
-                row.setDirection(direction)
+        return frame
 
     # ------------------------------------------------------------ 显示
 
@@ -285,17 +311,15 @@ class PackPage(QWidget):
             self.setnames.clear()
             for code, name in settings.get("setnames", {}).items():
                 clash = (setname_conflicts or {}).get(code)
-                item = QListWidgetItem("%s　%s%s" % (code, name, "　× %s" % clash if clash else ""))
+                item = ResultItem("%s　%s%s" % (code, name, "　× %s" % clash if clash else ""), RED if clash else None)
                 item.setData(Qt.UserRole, code)
                 if clash:                                      # 编号和别的卡包的字段撞了
-                    item.setForeground(QColor(RED))
                     item.setToolTip(clash)
                 self.setnames.addItem(item)
             self.table_model.set_rows(len(rows), row_at or rows.__getitem__)
-            self.overview_note.setText("卡包「%s」· %d 张" % (title, len(rows)))
             text, color = code_status or ("", GREY)
             self.code_status.setText(text)
-            self.code_status.setStyleSheet("color:%s;%s" % (color, "font-weight:bold;" if color == RED else ""))
+            result_label(self.code_status, color)
             self.target.setText(target_text)
         finally:
             self._loading = False
@@ -303,21 +327,22 @@ class PackPage(QWidget):
     def show_results(self, lines, summary=None, ok=True):
         self.results.clear()
         for mark, text in lines:
-            item = QListWidgetItem("%s  %s" % (mark, text))
-            item.setForeground(QColor({"√": GREEN, "×": RED}.get(mark, ORANGE)))
+            item = ResultItem("%s  %s" % (mark, text), mark_role(mark))
             self.results.addItem(item)
         if summary:
-            item = QListWidgetItem(summary)
-            item.setForeground(QColor(GREEN if ok else RED))
+            item = ResultItem(summary, GREEN if ok else RED)
             font = item.font()
             font.setBold(True)
             item.setFont(font)
             self.results.addItem(item)
+        self.results.setVisible(bool(self.results.count()))
         self.results.scrollToBottom()
+        if summary and not self.isVisible():
+            self.operation_finished.emit(summary, ok)
 
     def set_busy(self, busy):
         self.export_button.setEnabled(not busy)
-        self.export_button.setText("正在导出…" if busy else "导出并装进 MDPro3")
+        self.export_button.setText("正在导出…" if busy else "导出并安装到 MDPro3")
 
     def _emit_settings(self, *args):
         if self._loading:

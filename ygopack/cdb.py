@@ -5,9 +5,9 @@
 """
 
 import os
-import tempfile
 from contextlib import closing
 
+from atomic_file import atomic_output
 from . import sqlite
 
 SCHEMA = [
@@ -79,12 +79,5 @@ def read_cards(path):
 
 
 def write_atomic(path, records):
-    folder = os.path.dirname(os.path.abspath(path))
-    with tempfile.NamedTemporaryFile(dir=folder, suffix=".cdb", delete=False) as temp:
-        name = temp.name
-    try:
+    with atomic_output(path) as name:
         write(name, records)
-        os.replace(name, path)
-    finally:
-        if os.path.exists(name):
-            os.remove(name)

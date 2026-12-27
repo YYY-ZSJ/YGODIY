@@ -2,7 +2,7 @@
 
 import traceback
 
-from PyQt5.QtCore import QEvent, QObject, Qt, QTimer
+from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QPixmap
 
 from common import _plain_text_from, _safe_call, _schedule_preview_update_restore, _tab_log, _text_from
@@ -99,77 +99,6 @@ def _manga_sync_detail_combo_before_panel(app):
         combo.setCurrentIndex(codes.index(layout) if layout in codes else 0)
     finally:
         combo.blockSignals(blocked)
-    # 效果文字输入框只在效果版显示（通常版的卡面上没有效果文字）
-    text_input = getattr(getattr(app, "otcg_widget", None), "text_input", None)
-    in_manga = getattr(app, "current_mode", None) == getattr(app, "_manga_mode_index", -2)
-    if text_input is not None and in_manga:
-        text_input.setVisible(layout == "effect")
-
-
-class _MangaModeOnlyGuard(QObject):
-    """只允许控件在漫画卡模式下显示。"""
-
-    def __init__(self, app):
-        super().__init__(app)
-        self._app = app
-
-    def eventFilter(self, obj, event):
-        try:
-            if event.type() == QEvent.ShowToParent:
-                app = self._app
-                if getattr(app, "current_mode", None) != getattr(app, "_manga_mode_index", -2):
-                    QTimer.singleShot(0, lambda widget=obj: _manga_hide_if_not_manga(app, widget))
-        except Exception:
-            pass
-        return False
-
-
-def _manga_hide_if_not_manga(app, widget):
-    try:
-        if getattr(app, "current_mode", None) != getattr(app, "_manga_mode_index", -2):
-            widget.setVisible(False)
-    except Exception:
-        pass
-
-
-def _manga_install_detail_combo(app):
-    """在 OCG 面板「详细」那一行放漫画卡专用的 通常 / 效果 下拉（只在漫画卡模式显示）。"""
-    if getattr(app, "_manga_detail_combo", None) is not None:
-        return
-    from PyQt5.QtWidgets import QComboBox
-
-    editor = getattr(app, "otcg_widget", None)
-    label = getattr(editor, "detail_info_label", None)
-    root = editor.layout() if editor is not None else None
-    if label is None or root is None:
-        return
-
-    def find(layout):
-        for index in range(layout.count()):
-            item = layout.itemAt(index)
-            if item.widget() is label:
-                return layout, index
-            if item.layout() is not None:
-                found = find(item.layout())
-                if found:
-                    return found
-        return None
-
-    found = find(root)
-    if not found:
-        return
-    row, index = found
-    combo = QComboBox(editor)
-    combo.addItems([text for _code, text in _MANGA_LAYOUT_OPTIONS])
-    row.insertWidget(index + 1, combo, 1)
-    combo.setVisible(False)
-    # 宿主处理「详细」这一行时会把行里的控件逐个显示出来，连带把它也显示了；
-    # 不在漫画卡模式时一出现就收回去。
-    guard = _MangaModeOnlyGuard(app)
-    combo.installEventFilter(guard)
-    app._manga_detail_guard = guard
-    app._manga_detail_combo = combo
-    combo.currentIndexChanged.connect(lambda index: _manga_layout_changed(app, index))
 
 
 def _manga_sync_bar(app):
@@ -207,21 +136,20 @@ def _manga_install_bar(app):
     bar = QWidget(panel)
     row = QHBoxLayout(bar)
     row.setContentsMargins(4, 2, 4, 2)
-    row.addWidget(QLabel("漫画卡卡图"))
+    row.addWidget(QLabel("卡图"))
     bar.art_selector = QComboBox(bar)
     bar.art_selector.addItems([label for _code, label in _MANGA_ART_OPTIONS])
-    row.addWidget(bar.art_selector)
+    row.addWidget(bar.art_selector, 1)
     row.addSpacing(12)
     row.addWidget(QLabel("水印"))
     bar.water_selector = QComboBox(bar)
     bar.water_selector.addItems(list(_MANGA_WATERMARK_OPTIONS))
-    row.addWidget(bar.water_selector)
+    row.addWidget(bar.water_selector, 1)
     row.addSpacing(12)
     bar.ruby_check = QCheckBox("日文注音", bar)
     row.addWidget(bar.ruby_check)
     bar.halftone_check = QCheckBox("网点外框", bar)
     row.addWidget(bar.halftone_check)
-    row.addStretch(1)
     layout.insertWidget(layout.indexOf(combo) + 1, bar)
     bar.setVisible(False)
     app._manga_bar = bar
@@ -237,14 +165,13 @@ def _manga_install_bar(app):
 # 导出：漫画卡模式下「导出图片」「卡包导出」输出漫画卡
 # ---------------------------------------------------------------------------
 def _manga_save_image(editor, file_name):
-    """OTCGWidget.save_image 开头调用：漫画卡模式下「导出图片」「卡包导出」输出漫画卡，返回 True；
-    不在漫画卡模式时返回 False，由宿主照常导出。"""
+    """非漫画模式返回 None，漫画模式返回实际保存结果，失败时不能改导出普通卡。"""
     app = getattr(editor, "parent_app", None)
     manga_index = getattr(app, "_manga_mode_index", -1)
     if app is None or manga_index < 0 or getattr(app, "current_mode", None) != manga_index:
-        return False
+        return None
     if not file_name:
-        return True
+        return False
     from print_export import save_image
     try:
         from PyQt5.QtGui import QImage
@@ -253,14 +180,14 @@ def _manga_save_image(editor, file_name):
         image = _manga_render(_manga_state(app), _MANGA_CARD_W * factor, _MANGA_CARD_H * factor)
         if str(file_name).lower().endswith((".jpg", ".jpeg")):
             image = image.convertToFormat(QImage.Format_RGB888)
-            save_image(image, file_name, "JPG", 95)
+            return save_image(image, file_name, "JPG", 95)
         else:
             # 压缩等级 80：特典卡的金色拉丝纹几乎压不动，默认最高压缩写高清图要 5 秒，
             # 80 只要约 1 秒，文件只大约四分之一
-            save_image(image, file_name, "PNG", 80)
+            return save_image(image, file_name, "PNG", 80)
     except Exception:
         _tab_log("导出漫画卡失败:\n" + traceback.format_exc())
-    return True
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -386,7 +313,6 @@ def _manga_panel_build(app):
         QPushButton,
         QSizePolicy,
         QTextEdit,
-        QVBoxLayout,
         QWidget,
     )
 
@@ -397,13 +323,15 @@ def _manga_panel_build(app):
     if editor is None or stack is None:
         return None
     panel = QWidget()
+    from editors.card_form import form_tabs, group, page
     panel.setObjectName("manga_panel")
-    root = QVBoxLayout(panel)
-    root.setContentsMargins(0, 0, 0, 0)
-    root.setSpacing(_MANGA_PANEL_SPACING)
-    style = editor.styleSheet()
-    if style:
-        panel.setStyleSheet(style)
+    tabs = form_tabs(panel)
+    content = page(tabs, "卡片内容")
+    root = group(content, "漫画卡", "card")
+    options = page(tabs, "外观与排版")
+    style = group(options, "画面与语言", "image")
+    files = group(options, "本地素材与输出", "export")
+    options.addStretch()
 
     def label(text):
         return QLabel(text, panel)
@@ -429,29 +357,29 @@ def _manga_panel_build(app):
         [label("卡名"), panel.name_edit],
         [_manga_panel_even(label("类型")), _manga_panel_even(panel.type_selector)],
     ))
-    # 语言
     panel.lan_selector = combo_like(editor.lan_selector)
-    root.addLayout(_manga_panel_halves(
-        [_manga_panel_even(label("语言")), _manga_panel_even(panel.lan_selector)], []))
-    # 漫画卡选项（p32 的选项条，整条搬进来）
+    language = _manga_panel_hbox()
+    language.addWidget(label("语言"))
+    language.addWidget(panel.lan_selector, 1)
+    style.addLayout(language)
     bar = getattr(app, "_manga_bar", None)
     if bar is not None:
-        _manga_panel_adopt_bar(panel, root, bar)
-    # 上传卡图
+        style.addWidget(bar)
+        bar.show()
     panel.upload_nocrop = button("上传卡图(不裁剪)")
     panel.upload_crop = button("上传卡图(裁剪)")
-    root.addLayout(_manga_panel_halves([(panel.upload_nocrop, 1), (panel.upload_crop, 1)], []))
-    # 详细：漫画卡版式（通常 / 效果）。p32 原本把它插在 OCG 的详细行里，这里接管过来。
-    detail = getattr(app, "_manga_detail_combo", None)
-    if detail is not None:
-        _manga_panel_adopt_detail(app, panel, detail)
-        detail_row = _manga_panel_hbox()
-        detail_label = label("详细")
-        for widget in (detail_label, detail):
-            widget.setSizePolicy(QSizePolicy.Ignored, widget.sizePolicy().verticalPolicy())
-            detail_row.addWidget(widget, 1)
-        detail_row.addStretch(3)
-        root.addLayout(detail_row)
+    artwork = _manga_panel_hbox()
+    artwork.addWidget(panel.upload_nocrop)
+    artwork.addWidget(panel.upload_crop)
+    style.addLayout(artwork)
+    detail = app._manga_detail_combo = QComboBox(panel)
+    detail.addItems([text for _, text in _MANGA_LAYOUT_OPTIONS])
+    detail.currentIndexChanged.connect(lambda index: _manga_layout_changed(app, index))
+    detail_row = _manga_panel_hbox()
+    detail_row.addWidget(label("文字版式"))
+    detail_row.addWidget(detail, 1)
+    detail_row.addStretch(1)
+    root.addLayout(detail_row)
     # 等级 / 阶级（星星）
     panel.level_row = QWidget(panel)
     stars = _manga_panel_hbox()
@@ -500,13 +428,14 @@ def _manga_panel_build(app):
     panel.effect_edit = QTextEdit(panel)
     panel.effect_edit.setAcceptRichText(False)
     panel.effect_edit.setMinimumHeight(_MANGA_PANEL_EFFECT_MIN_HEIGHT)
-    root.addWidget(panel.effect_edit, 1)
+    panel.text_section = group(content, "卡片文字", "edit", stretch=1)
+    panel.text_section.addWidget(panel.effect_edit, 1)
     # 卡密 | 卡包 随机一卡
     panel.pass_edit = line_edit()
     panel.pack_edit = line_edit()
-    panel.random_btn = components.RoundedButton("随机一卡", 80, 25, parent=panel)
+    panel.random_btn = button("随机实卡")
     root.addLayout(_manga_panel_halves(
-        [label("卡密"), panel.pass_edit],
+        [label("卡号"), panel.pass_edit],
         [label("卡包"), panel.pack_edit, panel.random_btn],
     ))
     # 本地卡图 | 导出数据 导入数据
@@ -515,7 +444,7 @@ def _manga_panel_build(app):
     panel.source_help = components.HelpButton(parent=panel)
     panel.export_data_btn = button("导出数据")
     panel.import_data_btn = button("导入数据")
-    root.addLayout(_manga_panel_halves(
+    files.addLayout(_manga_panel_halves(
         [_manga_panel_even(label("本地卡图")), panel.source_toggle, (panel.source_btn, 1), panel.source_help],
         [(panel.export_data_btn, 1), (panel.import_data_btn, 1)],
     ))
@@ -525,7 +454,7 @@ def _manga_panel_build(app):
     copy_row.addWidget(label("版权"))
     copy_row.addWidget(panel.copy_toggle)
     copy_row.addStretch(1)
-    root.addLayout(copy_row)
+    style.addLayout(copy_row)
     # 导出图片 | 卡包导出 | 导出设置
     panel.save_btn = button("导出图片")
     panel.batch_btn = button("卡包导出")
@@ -535,78 +464,17 @@ def _manga_panel_build(app):
     export_row = _manga_panel_hbox()
     for widget in (panel.save_btn, panel.batch_btn, panel.setting_btn):
         export_row.addWidget(widget)
-    root.addLayout(export_row)
+    files.addLayout(export_row)
     # 效果文字隐藏（通常版）时由它吸收多余高度，其余行保持紧凑
     panel.bottom_stretch = QWidget(panel)
     panel.bottom_stretch.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
-    root.addWidget(panel.bottom_stretch, 1)
+    content.addWidget(panel.bottom_stretch, 1)
 
     _manga_panel_connect(app, panel, editor)
     stack.addWidget(panel)
     app._manga_panel = panel
     _manga_panel_pull(app)
     return panel
-
-
-def _manga_panel_adopt_bar(panel, root, bar):
-    """把 p32 的选项条（卡图 / 水印 / 日文注音 / 网点外框）改成 OCG 的半栏样式放进面板。"""
-    from PyQt5.QtWidgets import QHBoxLayout, QLabel, QWidget
-
-    old = bar.layout()
-    captions = [w for w in (old.itemAt(i).widget() for i in range(old.count())) if isinstance(w, QLabel)]
-    old_parent = bar.parentWidget()
-    if old_parent is not None and old_parent.layout() is not None:
-        old_parent.layout().removeWidget(bar)
-    while old.count():
-        old.takeAt(0)
-    QWidget().setLayout(old)  # 旧布局转给临时控件，随之销毁
-    row = QHBoxLayout(bar)
-    row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(_MANGA_PANEL_SPACING)
-    left = _manga_panel_hbox()
-    pairs = list(zip(captions, (bar.art_selector, bar.water_selector)))
-    for caption, field in pairs:
-        pair = _manga_panel_hbox()
-        for widget in (caption, field):
-            pair.addWidget(*_manga_panel_even(widget))
-        left.addLayout(pair, 1)
-    right = _manga_panel_hbox()
-    right.addWidget(bar.ruby_check, 1)
-    right.addWidget(bar.halftone_check, 1)
-    row.addLayout(left, 4)
-    row.addStretch(1)
-    row.addLayout(right, 4)
-    bar.setParent(panel)
-    root.addWidget(bar)
-    bar.setVisible(True)
-    for widget in captions + [bar.art_selector, bar.water_selector, bar.ruby_check, bar.halftone_check]:
-        widget.setVisible(True)
-
-
-def _manga_panel_adopt_detail(app, panel, combo):
-    """把 p32 插在 OCG 详细行里的「通常 / 效果」下拉移出来，OCG 面板从此不含漫画卡控件。"""
-    guard = getattr(app, "_manga_detail_guard", None)
-    if guard is not None:
-        combo.removeEventFilter(guard)
-    editor = getattr(app, "otcg_widget", None)
-    root = editor.layout() if editor is not None else None
-
-    def detach(layout):
-        for index in range(layout.count()):
-            item = layout.itemAt(index)
-            if item is None:
-                continue
-            if item.widget() is combo:
-                layout.takeAt(index)
-                return True
-            if item.layout() is not None and detach(item.layout()):
-                return True
-        return False
-
-    if root is not None:
-        detach(root)
-    combo.setParent(panel)
-    combo.setVisible(True)
 
 
 def _manga_panel_connect(app, panel, editor):
@@ -786,20 +654,14 @@ def _manga_leave(app):
 
 
 def _manga_sync_detail_combo(app):
-    """版式下拉的取值仍按 p32 同步，但效果文字框换成本面板自己的（不再动 OCG 的）。"""
-    in_manga = getattr(app, "current_mode", None) == getattr(app, "_manga_mode_index", -2)
-    editor = getattr(app, "otcg_widget", None)
-    text_input = getattr(editor, "text_input", None)
-    # 看的是「是否被显式隐藏」：OCG 面板这时不在前台，isVisible() 恒为 False
-    hidden = text_input.isHidden() if text_input is not None else None
     _manga_sync_detail_combo_before_panel(app)
-    if text_input is not None and hidden is not None and text_input.isHidden() != hidden:
-        text_input.setVisible(not hidden)  # p32 会按版式改 OCG 的效果框，这里撤销
+    in_manga = getattr(app, "current_mode", None) == getattr(app, "_manga_mode_index", -2)
     panel = getattr(app, "_manga_panel", None)
     if panel is None or not in_manga:
         return
     state = _manga_state(app)
     effect = (state or {}).get("layout") == "effect"
+    panel.text_section.parentWidget().setVisible(effect)
     panel.effect_edit.setVisible(effect)
     panel.bottom_stretch.setVisible(not effect)
 

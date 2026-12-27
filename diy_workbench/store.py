@@ -232,6 +232,7 @@ def full_model(tab):
 
 class Result:
     def __init__(self):
+        self.has_reading = False
         self.desc = ""
         self.pdesc = ""
         self.lua = ""
@@ -268,6 +269,7 @@ def generate(tab, counter_names=None):
         res.error = "生成失败：%r" % ex
         return res
     res.desc, res.pdesc, res.lua, res.strings = built["desc"], built["pdesc"], built["lua"], built["strings"]
+    res.has_reading = bool(res.desc or res.pdesc)
     if not script:
         res.effect_numbers = built["effect_numbers"]
     for level, where, msg in built["issues"]:

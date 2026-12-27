@@ -66,10 +66,12 @@ class LuaTools:
         return {"recorded": True}
 
     def record_gap(self, text, reason, card_uid, kind):
-        from . import settings
+        from .gaps import log_path
+        if getattr(self.operations, "evaluating", False):
+            return
         plan = self.operations.changes.current
         uid = card_uid or (plan.target if plan else None)
-        path = settings.settings_path().parent / "AI会话" / "积木缺口日志.jsonl"
+        path = log_path()
         os.makedirs(path.parent, exist_ok=True)
         row = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "kind": kind, "card_uid": uid, "text": text, "reason": reason}
         with open(path, "a", encoding="utf-8") as stream:

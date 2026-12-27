@@ -368,23 +368,20 @@ def _apply_name_language_style(editor, language):
     from PyQt5.QtGui import QFont
 
     config = editor.config
-    current = str(getattr(editor, "language", "") or "")
     family = _name_font_family(editor, _name_config_by_language(editor, config.card_name_font)[language])
     if not family:
         return
     size = _name_config_by_language(editor, config.card_name_size)[language]
     font = QFont(family)
     font.setPixelSize(size)
-    posy = _name_config_by_language(editor, config.card_name_posy)
-    x = _name_config_by_language(editor, config.card_name_posx)[language]
-    y = posy[language]
-    official_y = getattr(config, "ocard_name_posy", None)
+    if isinstance(config.card_name_posy, dict):
+        # 与 OCG 场景初始化共用位置。上次的英文坐标可能正好接近另一套中文坐标。
+        from editors.ocg_scene import _name_pos
+        x, y = _name_pos(config, language)
+    else:
+        x = _name_config_by_language(editor, config.card_name_posx)[language]
+        y = _name_config_by_language(editor, config.card_name_posy)[language]
     groups = [getattr(editor, "name_text_group", None), getattr(editor, "mixname_text_group", None)]
-    if isinstance(official_y, dict) and current in official_y and groups[0] is not None:
-        # 「官方」卡模用另一组纵坐标：看卡名现在更接近哪一组，就沿用同一组
-        now = groups[0].pos().y()
-        if abs(now - official_y[current]) < abs(now - posy.get(current, now)):
-            y = official_y.get(language, y)
     compressor = getattr(editor, "name_compresstor", None)
     if compressor is not None:
         compressor.setRubyFont(font)
@@ -622,7 +619,7 @@ def _ai_add_toggle(container, selector, mode, editors):
     existing = getattr(container, "_ai_translate_toggle", None)
     if existing is not None:
         return existing
-    row = _ai_find_row(container.layout(), selector)
+    row = _ai_find_row(selector.parentWidget().layout(), selector)
     if row is None:
         _tab_log("AI翻译开关：找不到 %s 的语言行" % mode)
         return None

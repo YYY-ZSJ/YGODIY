@@ -13,9 +13,7 @@ MIN_HEIGHT = 44
 class ReasoningBlock(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setStyleSheet("QFrame{background:#f0f3f7;border-radius:7px;}"
-                          "QToolButton{font-size:11px;color:#6b7687;padding:5px;border:0;text-align:left;}"
-                          "QPlainTextEdit{font-size:11px;color:#738092;background:transparent;border:0;padding:4px;}")
+        self.setObjectName("aiReasoning")
         root = QVBoxLayout(self)
         root.setContentsMargins(4, 3, 4, 4)
         root.setSpacing(1)

@@ -60,13 +60,36 @@ def example(**kwargs):
     return lookup(**kwargs)
 
 
+def recipe(name, kind="monster"):
+    from blocks.recipes import build_recipe
+    return dict(name=name, node=build_recipe(name, kind), note="按需调整参数，保留玩家原有积木。尚未实测。")
+
+
+def series(ops, card_uid=None, offset=0):
+    from ..series import analyze_pack
+    plan, uid, _ = ops.sandbox.document(card_uid)
+    data = analyze_pack(plan.pack_for(uid))
+    data["cards"] = data["cards"][offset:offset + 20]
+    data["roles"] = {key: len(members) for key, members in data["roles"].items()}
+    data["next_offset"] = offset + 20 if offset + 20 < data["size"] else None
+    return data
+
+
 def specialist_tools(ops, uid):
     from .operations import Operation, _schema
+    from ..study import study_tool
     effect = {"type": "integer", "minimum": 1, "maximum": 20}
     offset = {"type": "integer", "minimum": 0, "maximum": 1000000}
     text = {"type": "string", "maxLength": 4000}
     source = {"card_uid": uid, "effect": effect, "text": text}
     return (
+        Operation("get_effect_recipe", "按 get_block_catalog 返回的配方名称获取可编辑普通效果，kind 指定卡种。", "read",
+                  _schema({"name": {"type": "string"}, "kind": {"type": "string", "enum": ["monster", "spell", "trap"]}}, ("name",)), recipe),
+        Operation("study_card", "根据编号拆解一张本机官方实卡，仅在能对应时给出脚本回调线索。", "read",
+                  _schema({"code": {"type": "integer", "minimum": 1, "maximum": 4294967295}, "effect": effect,
+                           "area": {"type": "string", "enum": ["card", "pendulum"]}}, ("code",)), study_tool),
+        Operation("analyze_pack", "只读分析指定卡所在卡包的玩法、字段、引用、次数、可能循环、卡间联动和补强建议。", "read",
+                  _schema({"card_uid": uid, "offset": offset}), partial(series, ops)),
         Operation("analyze_effect", "只根据玩家原文分解编号、条件、时机、代价、对象、顺序、验收要求和边界。可传text试算。",
                   "read", _schema(source), partial(requirements, ops)),
         Operation("suggest_scenarios", "按编号独立生成正反情景、布场和预期建议。核对待补条件后再写入。",

@@ -1,8 +1,9 @@
 """按卡高 86 mm 等比导出，出血与标记位于成品之外。"""
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QIODevice, QSaveFile, Qt
 from PyQt5.QtGui import QImage, QPainter, QPen
 
 import app_preferences
+from common import _tab_log
 
 CARD_HEIGHT_MM = 86
 BLEED_MM = 3
@@ -43,4 +44,24 @@ def print_image(source):
 def save_image(image, path, fmt, quality=-1):
     if app_preferences.get("print_bleed", False):
         image = print_image(image)
-    return image.save(path, fmt, quality)
+    return write_image(image, path, fmt, quality)
+
+
+def write_image(image, path, fmt, quality=-1):
+    output = QSaveFile(str(path))
+    if not output.open(QIODevice.WriteOnly):
+        _tab_log(f"无法打开图片 {path}：{output.errorString()}")
+        return False
+    if not image.save(output, fmt, quality):
+        output.cancelWriting()
+        _tab_log(f"图片编码或写入失败 {path}（{fmt}）")
+        return False
+    if not output.commit():
+        _tab_log(f"无法保存图片 {path}：{output.errorString()}")
+        return False
+    return True
+
+
+def warn_save_failed(parent, path):
+    from PyQt5.QtWidgets import QMessageBox
+    QMessageBox.warning(parent, "图片导出失败", f"未能保存图片，请检查目标路径、写入权限和磁盘空间。\n{path}")

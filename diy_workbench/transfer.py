@@ -5,11 +5,13 @@ import hashlib
 from itertools import chain
 import json
 import os
+from pathlib import Path
 import shutil
 import time
 import uuid
 import zipfile
 
+from atomic_file import atomic_output
 from ygopack import cardinfo, expansion
 
 from .media_dialog import MEDIA_FOLDER
@@ -18,6 +20,29 @@ FORMAT = "ygodiy-transfer/1"
 EXTENSION = ".ydiy"
 DROPPED_DIY = ("ai",)
 MAX_MANIFEST_BYTES = 256 * 1024 * 1024
+
+
+def android_warnings(tabs):
+    """安卓 1.0.0 的实际目录取自该版 APK 内的 assets/library.json。仅提示，不裁剪工程。"""
+    from blocks.catalog import BLOCKS
+    from blocks.compile import walk
+
+    try:
+        supported = set(json.loads(Path(__file__).with_name("android_1_0_blocks.json").read_bytes()))
+    except (OSError, ValueError) as error:
+        return [f"无法核对安卓 1.0.0 支持范围，请保留桌面原件。{error}"]
+    notes = []
+    for tab in tabs:
+        diy = tab.get("diy") or {}
+        effects = (diy.get("blocks") or {}).get("effects", [])
+        missing = {str(n["block"]) for n in walk(effects)} - supported
+        parts = [BLOCKS[key].label if key in BLOCKS else key for key in sorted(missing)]
+        parts.extend(label for key, label in (("script", "手写 Lua"), ("design_text", "设计稿"),
+                     ("tests", "对局测试"), ("media", "附加媒体")) if diy.get(key))
+        if parts:
+            name = (tab.get("data") or {}).get("name") or tab.get("title") or "未命名"
+            notes.append(f"安卓 1.0.0 再导出会遗漏「{name}」的" + "、".join(parts))
+    return notes
 
 
 def _portable(tab):
@@ -30,6 +55,24 @@ def _portable(tab):
 
 def export_file(path, kind, title, tabs, pack_settings, assets):
     """kind 是 card 或 pack。卡图和资源一起打包，换一台电脑也能导入。"""
+    with atomic_output(path) as temporary:
+        _write_project(temporary, kind, title, tabs, pack_settings, assets)
+        with zipfile.ZipFile(temporary) as archive:
+            manifest = _read_manifest(archive)
+            expected = len(tabs) + len((pack_settings or {}).get("tokens", ()))
+            if not expected or len(manifest.get("cards", [])) != expected:
+                raise ValueError("工程为空或卡片、衍生物数量不符。")
+            for card in manifest["cards"]:
+                if card.get("image"):
+                    archive.getinfo(card["image"])
+                for name in card["media"].values():
+                    archive.getinfo(name)
+            bad = archive.testzip()
+            if bad:
+                raise ValueError(f"工程资源校验失败：{bad}")
+
+
+def _write_project(path, kind, title, tabs, pack_settings, assets):
     from .store import card_code
     settings = pack_settings or {}
     attached = settings.get("tokens", ())
@@ -43,12 +86,13 @@ def export_file(path, kind, title, tabs, pack_settings, assets):
             if image:
                 entry["image"] = "images/%d.img" % index
                 archive.writestr(entry["image"], image)
+            elif any((tab.get("data") or {}).get(key) for key in ("image", "_image_ref")):
+                raise FileNotFoundError("找不到「%s」的原画，请重新选择卡图。" % entry["title"])
             files = {}
             for name, relative in (entry["diy"].get("media") or {}).items():
                 source = os.path.join(assets, relative)
-                if os.path.exists(source):
-                    files[name] = "media/%d-%s%s" % (index, name, os.path.splitext(relative)[1].lower())
-                    archive.write(source, files[name])
+                files[name] = "media/%d-%s%s" % (index, name, os.path.splitext(relative)[1].lower())
+                archive.write(source, files[name])
             entry["diy"].pop("media", None)
             entry["media"] = files
             cards.append(entry)
@@ -64,14 +108,8 @@ def save_artwork(image, assets):
     reference = hashlib.sha256(image).hexdigest()       # 标签页按内容命名卡图
     target = os.path.join(assets, reference + ".img")
     if not os.path.isfile(target):
-        temporary = target + "." + uuid.uuid4().hex + ".tmp"
-        try:
-            with open(temporary, "wb") as stream:
-                stream.write(image)
-            os.replace(temporary, target)
-        finally:
-            if os.path.exists(temporary):
-                os.remove(temporary)
+        with atomic_output(target) as temporary, open(temporary, "wb") as stream:
+            stream.write(image)
     return reference
 
 
@@ -99,14 +137,19 @@ def _new_tab(title, data, diy, image, media, assets, default_data):
     return tab
 
 
+def _read_manifest(archive):
+    info = archive.getinfo("manifest.json")
+    if info.file_size > MAX_MANIFEST_BYTES:
+        raise ValueError("这个文件的内容太大。")
+    manifest = json.loads(archive.read(info).decode("utf-8"))
+    if not isinstance(manifest, dict) or manifest.get("format") != FORMAT or manifest.get("kind") not in ("card", "pack"):
+        raise ValueError("不是 YGODIY 的卡片或卡包文件。")
+    return manifest
+
+
 def read_ydiy(path, assets, default_data):
     with zipfile.ZipFile(path) as archive:
-        info = archive.getinfo("manifest.json")
-        if info.file_size > MAX_MANIFEST_BYTES:
-            raise ValueError("这个文件的内容太大。")
-        manifest = json.loads(archive.read(info).decode("utf-8"))
-        if manifest.get("format") != FORMAT or manifest.get("kind") not in ("card", "pack"):
-            raise ValueError("不是 YGODIY 的卡片或卡包文件。")
+        manifest = _read_manifest(archive)
         names = set(archive.namelist())
         from .store import card_code
         tabs, attached = [], []
@@ -116,10 +159,14 @@ def read_ydiy(path, assets, default_data):
             resource = entry.get("role") == "pack_token" or (i > 0 and card_code(data) in dependencies)
             if resource and not cardinfo.from_ygodiy(data)[0]["type"] & cardinfo.TYPE_TOKEN:
                 raise ValueError("卡包附属资源「%s」不是衍生物。" % data.get("name", ""))
-            image = archive.read(entry["image"]) if entry.get("image") in names else None
+            if entry.get("image") and entry["image"] not in names:
+                raise ValueError("工程缺少「%s」的卡图。" % entry.get("title", ""))
+            image = archive.read(entry["image"]) if entry.get("image") else None
             media = {}
             for kind, name in (entry.get("media") or {}).items():
-                if name in names and kind in expansion.MEDIA_FOLDERS and os.path.splitext(name)[1].lower() in expansion.MEDIA_FOLDERS[kind]:
+                if name not in names:
+                    raise ValueError("工程缺少「%s」的附加资源 %s。" % (entry.get("title", ""), name))
+                if kind in expansion.MEDIA_FOLDERS and os.path.splitext(name)[1].lower() in expansion.MEDIA_FOLDERS[kind]:
                     media[kind] = (os.path.splitext(name)[1].lower(), archive.read(name))
             doc = _new_tab(entry.get("title", "导入的卡"), data, dict(entry.get("diy") or {}), image, media,
                            assets, {} if resource else default_data)
@@ -218,11 +265,15 @@ def restore(path, expansions, md_dir=None):
         raise ValueError("MDPro3 里已经有同名的卡包，请先卸载那个。")
     from ygopack.install import install_file
     install_file(path, expansions, md_dir, allow_update=False)
-    os.remove(path)
-    os.rmdir(os.path.dirname(path))
+    try:
+        purge(path)
+    except OSError as error:
+        raise OSError("卡包已恢复，但回收站副本未能清理：%s" % error) from error
     return target
 
 
 def purge(path):
     os.remove(path)
-    os.rmdir(os.path.dirname(path))
+    folder = os.path.dirname(path)
+    if not os.listdir(folder):
+        os.rmdir(folder)

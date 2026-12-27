@@ -122,6 +122,8 @@ def pred(compiler, f):
         return "c:%s()" % POSITION[f["position"]]
     if b == "f_not_self":
         return "c~=e:GetHandler()"
+    if b == "f_equip_target":
+        return "c:IsType(TYPE_MONSTER) and e:GetHandler():CheckEquipTarget(c)"
     if b == "f_controller":
         return "c:IsControler(%s)" % PLAYER[f["who"]]
     if b == "f_card_owner":
@@ -558,6 +560,12 @@ def number(compiler, node):
                   "attacked_count": "GetAttackedCount", "prev_overlay_count": "GetPreviousOverlayCountOnField",
                   "base_atk_of": "GetBaseAttack", "base_def_of": "GetBaseDefense"}[b]
         return "%s:%s()" % ("%s:GetFirst()" % card if group else card, getter)
+    if b == "target_count":
+        pool = one(node, "cards")
+        if not pool or pool["block"] != "all":
+            raise CompileError("「可取为对象的数量」请接指定区域的所有卡，并在其中设置筛选条件")
+        own, other = sides(pool)
+        return "Duel.GetTargetCount(%s,tp,%s,%s,nil,e,tp)" % (filter_fn(compiler, pool), own, other)
     if b == "count_of":
         cards, group = card_inline(compiler, one(node, "cards"))
         if isinstance(cards, dict):
@@ -657,6 +665,10 @@ def cond(compiler, node):
         return "Duel.IsPlayerAffectedByEffect(%s,%s)" % (PLAYER[node["player"]], node["code"])
     if b == "can_enter_bp":
         return "Duel.IsAbleToEnterBP()"
+    if b == "can_special_count":
+        if node["count"] < 1:
+            raise CompileError("可特殊召唤的数量必须至少是 1")
+        return "Duel.IsPlayerCanSpecialSummonCount(%s,%d)" % (PLAYER[node["player"]], node["count"])
     if b == "can_normal_draw":
         return "aux.IsPlayerCanNormalDraw(tp)"
     if b == "this_battled":

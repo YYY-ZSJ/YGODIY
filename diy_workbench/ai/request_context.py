@@ -33,7 +33,8 @@ def capabilities(config, system, tools):
     if estimate(system, [], tools, ratio) > target:
         core = {"read_card", "list_cards", "get_context", "search_cards", "analyze_effect", "describe_fields",
                 "get_block_catalog", "get_effect_blocks", "set_effect_blocks", "edit_block", "get_guide", "set_card_fields",
-                "suggest_scenarios", "write_test_scenario", "run_sandbox_test", "check_effect_text"}
+                "suggest_scenarios", "write_test_scenario", "run_sandbox_test", "check_effect_text",
+                "read_card_script", "get_effect_recipe", "analyze_pack", "study_card"}
         tools = [t for t in tools if t["name"] in core]
         system = system.partition("制作与调试")[0] + "小上下文只提供基础工具。未列出的工具不可用，缺少能力请说明。先查原文和积木规格，核对实际结果，不能推测通过。"
     return system, tools
@@ -48,6 +49,9 @@ def analysis_requested(text):
 
 def user_content(user, attachment):
     content = user["text"]
+    if user.get("block_focus"):
+        from .focus import instruction
+        content += "\n\n" + instruction(user["block_focus"])
     if user.get("analysis_only"):
         content += "\n\n本轮仅分析，只能读取资料和提出建议，不能执行修改。"
     if attachment is not None and attachment.get("card_uid"):

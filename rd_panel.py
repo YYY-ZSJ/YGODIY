@@ -689,8 +689,7 @@ def _rd_ocg_text_adjust_toggle(rd_widget, slider_name, toggle_name):
     otcg_editor = rd_widget.parent_app.otcg_widget
     source = getattr(otcg_editor, toggle_name)
     slider = getattr(rd_widget, slider_name)
-    source_style = getattr(otcg_editor, slider_name).style()
-    style = HollowHandleStyle(dict(source_style.config))
+    style = HollowHandleStyle()
     style.setParent(slider)
     slider.setStyle(style)
     toggle = ToggleButton(
@@ -878,3 +877,5 @@ def _complete_rd_panel(rd_widget):
         except Exception:
             _tab_log("RD 面板整理失败（%s）:\n%s" % (step.__name__, traceback.format_exc()))
     _install_symbol_bar(rd_widget, "text_input", ("LB_text_edit",))
+    from editors.rd_tabs import arrange
+    arrange(rd_widget)

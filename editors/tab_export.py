@@ -3,7 +3,7 @@
 import os
 import traceback
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QEventLoop, Qt
 from PyQt5.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from common import _tab_log
@@ -25,18 +25,38 @@ def _safe_path_component(value, fallback):
     text = "".join("_" if ord(char) < 32 else char for char in text).strip(" .")
     if not text:
         text = str(fallback or "导出")
-    if text.upper() in _WINDOWS_RESERVED_NAMES:
+    if text.split(".", 1)[0].rstrip().upper() in _WINDOWS_RESERVED_NAMES:
         text = "_" + text
     return text
 
 
 def _dedup_export_base(base, counts):
     key = base.casefold()
-    count = counts.get(key, 0)
-    counts[key] = count + 1
-    if count:
-        return f"{base}({count})"
-    return base
+    candidate = base
+    number = counts.get(key, 1)
+    while candidate.casefold() in counts:
+        candidate = f"{base}({number})"
+        number += 1
+    counts[key] = number
+    counts.setdefault(candidate.casefold(), 1)
+    return candidate
+
+
+def existing_images(parent, directory, extension):
+    """保留旧图时，把已有文件名也作为本批已使用的名字。目录冲突按写入失败报告。"""
+    with os.scandir(directory) as entries:
+        existing = {os.path.splitext(e.name)[0].casefold(): 1 for e in entries
+                    if e.name.lower().endswith(extension) and e.is_file()}
+    if not existing:
+        return {}
+    choice = QMessageBox.question(
+        parent, "目录中已有图片",
+        f"{directory}\n已有 {len(existing)} 张 {extension} 图片。是否允许覆盖同名图片？\n"
+        "选择「否」会保留旧图，自动给新图加序号。",
+        QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.No)
+    if choice == QMessageBox.Cancel:
+        return None
+    return {} if choice == QMessageBox.Yes else existing
 
 
 def current_export_settings(manager):
@@ -44,7 +64,7 @@ def current_export_settings(manager):
     output_format = 1 if raw_format == 1 or str(raw_format).upper() in ("1", "JPG", "JPEG") else 0
     try:
         output_name = int(getattr(manager.editor, "output_name", 0) or 0)
-    except Exception:
+    except (ValueError, TypeError):
         output_name = 0
     return {
         "format": output_format,
@@ -54,12 +74,9 @@ def current_export_settings(manager):
 
 
 def apply_export_settings(manager, settings):
-    try:
-        manager.editor.output_format = settings["format"]
-        manager.editor.output_name = settings["name"]
-        manager.editor.HD_card_img = settings["hd"]
-    except Exception:
-        pass
+    manager.editor.output_format = settings["format"]
+    manager.editor.output_name = settings["name"]
+    manager.editor.HD_card_img = settings["hd"]
 
 
 def pack_export_base_name(manager, tab, index, output_name):
@@ -78,18 +95,42 @@ def load_search_card_for_export(manager, data):
         return
     card_id = data.get("_search_card_id")
     if not card_id:
+        if getattr(getattr(manager.editor, "card_img", None), "_card_tab_placeholder", False):
+            raise FileNotFoundError("无法读取原画，请恢复资源或重新选择卡图")
         return
     tab = manager._current_tab()
     if tab is None or manager._prime_tab_image_cache(tab):
         return
-    try:
-        # 这里只补原画。查到的官方卡名、卡密和效果不能替换 DIY 卡片的内容。
-        image = manager.editor.lookup_art(card_id)
-        if image is not None:
-            manager.editor.apply_lookup_art(image)
-            manager._cache_current_visuals()
-    except Exception:
-        _tab_log("导出前加载搜索卡片失败:\n" + traceback.format_exc())
+    # 这里只补原画。查到的官方卡名、卡密和效果不能替换 DIY 卡片的内容。
+    image = manager.editor.lookup_art(card_id)
+    if image is None:
+        raise FileNotFoundError(f"无法加载卡号 {card_id} 的原画")
+    manager.editor.apply_lookup_art(image)
+    manager._cache_current_visuals()
+
+
+def _export_cards(manager, tabs, directory, names, settings, extension):
+    exported = 0
+    failures = []
+    for index, tab in tabs:
+        title = tab["data"].get("name") or tab.get("title") or f"卡片{index + 1}"
+        path = directory
+        try:
+            manager.current_index = index
+            if manager._apply_editor_data(tab["data"]) is False:
+                raise ValueError("载入卡面失败")
+            load_search_card_for_export(manager, tab["data"])
+            apply_export_settings(manager, settings)
+            base = pack_export_base_name(manager, tab, index, settings["name"])
+            path = os.path.join(directory, _dedup_export_base(base, names) + extension)
+            if not manager.editor.save_image(path):
+                raise OSError("图片未写入，请检查路径、权限和可用空间")
+            exported += 1
+        except Exception as error:
+            failures.append(f"「{title}」 {path}\n{error}")
+            _tab_log("卡包图片导出失败 " + failures[-1] + "\n" + traceback.format_exc())
+        QApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
+    return exported, failures
 
 
 def export_current_pack(manager):
@@ -100,99 +141,57 @@ def export_current_pack(manager):
         return
     manager._sync_current_pack()
     pack = manager.packs[manager.current_pack_index]
-    tabs = [
-        tab
-        for tab in pack.get("tabs", [])
-        if isinstance(tab, dict) and isinstance(tab.get("data"), dict)
-    ]
+    tabs = [(i, tab) for i, tab in enumerate(pack.get("tabs", []))
+            if isinstance(tab, dict) and isinstance(tab.get("data"), dict)]
     if not tabs:
-        try:
-            QMessageBox.warning(manager.app, "卡包导出", "当前卡包没有可导出的卡片。")
-        except Exception:
-            pass
+        QMessageBox.warning(manager.app, "卡包导出", "当前卡包没有可导出的卡片。")
         return
 
     parent_dir = QFileDialog.getExistingDirectory(manager.app, "选择卡包导出路径")
     if not parent_dir:
         return
-
-    pack_title = str(pack.get("title") or f"卡包{manager.current_pack_index + 1}")
-    target_dir = os.path.join(
-        parent_dir,
-        _safe_path_component(pack_title, f"卡包{manager.current_pack_index + 1}"),
-    )
+    title = _safe_path_component(pack.get("title"), f"卡包{manager.current_pack_index + 1}")
+    target_dir = os.path.join(parent_dir, title)
+    settings = current_export_settings(manager)
+    extension = ".jpg" if settings["format"] else ".png"
     try:
         os.makedirs(target_dir, exist_ok=True)
-    except Exception:
-        _tab_log("创建卡包导出目录失败:\n" + traceback.format_exc())
-        try:
-            QMessageBox.warning(manager.app, "卡包导出", "创建卡包导出目录失败。")
-        except Exception:
-            pass
+        names = existing_images(manager.app, target_dir, extension)
+    except OSError as error:
+        _tab_log("无法使用卡包导出目录 " + traceback.format_exc())
+        QMessageBox.warning(manager.app, "卡包导出", f"无法使用导出目录 {target_dir}\n{error}")
+        return
+    if names is None:
         return
 
-    original_index = manager.current_index
-    original_settings = current_export_settings(manager)
-    original_busy = manager._busy
-    exported = 0
-    failures = []
-    name_counts = {}
-    extension = ".jpg" if original_settings["format"] == 1 else ".png"
-
-    try:
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-    except Exception:
-        pass
-
+    original_index, original_busy = manager.current_index, manager._busy
+    QApplication.setOverrideCursor(Qt.WaitCursor)
     manager._busy = True
+    restore_error = ""
     try:
-        for index, tab in enumerate(tabs):
-            try:
-                manager.current_index = index
-                manager._apply_editor_data(tab["data"])
-                load_search_card_for_export(manager, tab["data"])
-                apply_export_settings(manager, original_settings)
-                base_name = pack_export_base_name(manager, tab, index, original_settings["name"])
-                file_name = _dedup_export_base(base_name, name_counts) + extension
-                manager.editor.save_image(os.path.join(target_dir, file_name))
-                exported += 1
-                QApplication.processEvents()
-            except Exception:
-                failures.append(tab.get("title") or f"卡片{index + 1}")
-                _tab_log("导出卡包卡片失败:\n" + traceback.format_exc())
+        exported, failures = _export_cards(manager, tabs, target_dir, names, settings, extension)
     finally:
-        if 0 <= original_index < len(manager.tabs):
-            manager.current_index = original_index
-            try:
-                manager._apply_editor_data(manager.tabs[original_index]["data"])
-                apply_export_settings(manager, original_settings)
-            except Exception:
-                _tab_log("恢复卡包导出前的卡片失败:\n" + traceback.format_exc())
-            try:
+        manager.current_index = original_index
+        try:
+            if 0 <= original_index < len(manager.tabs):
+                if manager._apply_editor_data(manager.tabs[original_index]["data"]) is False:
+                    raise ValueError("载入卡面失败")
                 manager.tab_list.setCurrentRow(original_index)
-            except Exception:
-                pass
-        manager._busy = original_busy
-        try:
+        except Exception as error:
+            restore_error = f"无法恢复原卡，请重新选择卡片。\n{error}"
+            _tab_log(restore_error + "\n" + traceback.format_exc())
+        finally:
+            manager._busy = original_busy
             QApplication.restoreOverrideCursor()
-        except Exception:
-            pass
+            apply_export_settings(manager, settings)
 
-    if failures:
-        try:
-            QMessageBox.warning(
-                manager.app,
-                "卡包导出",
-                f"已导出 {exported} 张卡片，失败 {len(failures)} 张。详情见制卡器标签页.log。",
-            )
-        except Exception:
-            pass
-        return
-    try:
-        QMessageBox.information(
-            manager.app,
-            "卡包导出",
-            f"已导出 {exported} 张卡片到：\n{target_dir}",
-        )
-    except Exception:
-        pass
+    if failures or restore_error:
+        message = f"已导出 {exported} 张卡片，失败 {len(failures)} 张。"
+        details = failures[:3]
+        if len(failures) > len(details):
+            details.append("其余失败项见制卡器标签页.log。")
+        if restore_error:
+            details.append(restore_error)
+        QMessageBox.warning(manager.app, "卡包导出", "\n".join([message, *details]))
+    else:
+        QMessageBox.information(manager.app, "卡包导出", f"已导出 {exported} 张卡片到：\n{target_dir}")

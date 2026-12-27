@@ -1,30 +1,49 @@
 """工作台的「脚本」页：直接写这张卡的完整 Lua。保存后导出和测试都用这份，积木不再生成脚本。"""
 
 import re
+from pathlib import Path
 
-from PyQt5.QtCore import QEvent, QRect, QSize, QStringListModel, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QEvent, QSignalBlocker, QRect, QSize, QStringListModel, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QSyntaxHighlighter, QTextCharFormat, QTextCursor, QTextDocument
-from PyQt5.QtWidgets import (QCompleter, QFormLayout, QGridLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
+from PyQt5.QtWidgets import (QCompleter, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
                              QScrollArea, QSizePolicy, QSplitter, QTabWidget, QTextEdit, QToolTip, QVBoxLayout, QWidget)
 
+from desktop.icons import Badge, decorate
+from desktop.palettes import NIGHT, theme_for
 from .lua_intel import expand, intel
+from .result_colors import result_label
+
+
+def _script_path(tab):
+    from runtime_paths import app_dir
+    code = (tab.get("data") or {}).get("cardpass") or tab.get("_card_uid")
+    return Path(app_dir()) / "DIY脚本" / f"c{code}.lua"
 
 KEYWORDS = ("and break do else elseif end false for function goto if in local nil not or repeat return then true until while").split()
-RULES = ((r"\b(?:%s)\b" % "|".join(KEYWORDS), "#b5651d", True), (r"\b(?:Duel|Card|Effect|Group|aux)\b", "#1f6fb2", False),
-         (r"\b[A-Z][A-Z0-9_]{2,}\b", "#7a4fb5", False), (r"\b\d+\b|\b0x[0-9a-fA-F]+\b", "#2c7a4b", False),
-         (r"\"[^\"]*\"|'[^']*'", "#a33a3a", False), (r"--.*$", "#8a8f98", False))
+RULES = ((r"\b(?:%s)\b" % "|".join(KEYWORDS), "#b5651d", "#ffc078", True), (r"\b(?:Duel|Card|Effect|Group|aux)\b", "#1f6fb2", "#6cdcfb", False),
+         (r"\b[A-Z][A-Z0-9_]{2,}\b", "#7a4fb5", "#c4abff", False), (r"\b\d+\b|\b0x[0-9a-fA-F]+\b", "#2c7a4b", "#8fe3ad", False),
+         (r"\"[^\"]*\"|'[^']*'", "#a33a3a", "#ffabad", False), (r"--.*$", "#8a8f98", "#a7b6cf", False))
 
 
 class LuaHighlighter(QSyntaxHighlighter):
     def __init__(self, document):
         super().__init__(document)
+        self.dark = False
         self.rules = []
-        for pattern, color, bold in RULES:
+        for pattern, color, _, bold in RULES:
             style = QTextCharFormat()
             style.setForeground(QColor(color))
             if bold:
                 style.setFontWeight(QFont.Bold)
             self.rules.append((re.compile(pattern), style))
+
+    def set_dark(self, dark):
+        if dark == self.dark:
+            return
+        self.dark = dark
+        for (_, style), (_, light_color, dark_color, _) in zip(self.rules, RULES):
+            style.setForeground(QColor(dark_color if dark else light_color))
+        self.rehighlight()
 
     def highlightBlock(self, text):
         for pattern, style in self.rules:
@@ -162,11 +181,12 @@ class CodeEditor(QPlainTextEdit):
 
     def refresh_selections(self):
         """光标所在行浅蓝，有问题的行浅红；两者重合时显示问题。"""
-        selections = [self._line_selection(self.textCursor().block(), "#e6f0fb")]
+        theme = theme_for(self)
+        selections = [self._line_selection(self.textCursor().block(), theme.soft)]
         for line in self.marks:
             block = self.document().findBlockByNumber(line - 1)
             if block.isValid():
-                selections.append(self._line_selection(block, "#fbe3e0"))
+                selections.append(self._line_selection(block, theme.trouble))
         self.setExtraSelections(selections)
 
     def go_to_line(self, line):
@@ -210,8 +230,9 @@ class CodeEditor(QPlainTextEdit):
 
     def paint_numbers(self, event):
         painter = QPainter(self.numbers)
-        painter.fillRect(event.rect(), QColor("#f0f1f3"))
-        painter.setPen(QColor("#8a8f98"))
+        theme = theme_for(self)
+        painter.fillRect(event.rect(), QColor(theme.surface))
+        painter.setPen(QColor(theme.muted))
         block = self.firstVisibleBlock()
         top = round(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
         height = self.fontMetrics().height()
@@ -271,15 +292,32 @@ class CodePage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(10)
+        heading = QFrame()
+        heading.setObjectName("cardSection")
+        line = QHBoxLayout(heading)
+        line.setContentsMargins(14, 8, 10, 8)
+        line.addWidget(Badge("code", 22))
         self.title = QLabel()
         self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        root.addWidget(self.title)
+        self.title.setObjectName("formTitle")
+        self.title.setTextFormat(Qt.PlainText)
+        line.addWidget(self.title, 1)
+        save = decorate(QPushButton("保存脚本"), "save", "white")
+        save.clicked.connect(self.save_requested.emit)
+        save.setProperty("action", "main")
+        line.addWidget(save)
+        root.addWidget(heading)
+        self.status = QLabel()
+        self.status.setTextFormat(Qt.PlainText)
+        self.status.setWordWrap(True)
+        root.addWidget(self.status)
         self.toolbar = QGridLayout()
-        self.toolbar.setSpacing(4)
+        self.toolbar.setSpacing(7)
         self.buttons = []
         for text, signal in (("让伊格尼斯写", self.generate_requested), ("重新载入", self.reload_requested), ("检查报错", self.check_requested), ("外部打开", self.open_requested),
-                             ("导出代码图片", self.export_image_requested), ("改回积木生成", self.reset_requested), ("保存脚本", self.save_requested)):
+                             ("导出代码图片", self.export_image_requested), ("改回积木生成", self.reset_requested)):
             button = QPushButton(text)
             button.clicked.connect(signal.emit)
             self.buttons.append(button)
@@ -301,6 +339,7 @@ class CodePage(QWidget):
         side_layout.addWidget(self.desc)
         side_layout.addWidget(QLabel("aux.Stringid 文本"))
         holder = QWidget()
+        holder.setObjectName("stringIds")
         form = QFormLayout(holder)
         form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         self.strings = []
@@ -322,16 +361,28 @@ class CodePage(QWidget):
         split.setStretchFactor(1, 1)
         split.setSizes([3000, 1000])
         root.addWidget(split, 1)
-        self.status = QLabel()
-        self.status.setWordWrap(True)
-        root.addWidget(self.status)
         self.results = QListWidget()
-        self.results.setMaximumHeight(90)
+        self.results.setMaximumHeight(110)
+        self.results.hide()
         self.results.itemActivated.connect(self._jump)
         self.results.itemClicked.connect(self._jump)
         root.addWidget(self.results)
         self.card_key = None
+        self._source_note = ""
         self.editor.textChanged.connect(self._clear_results)
+        self.editor.document().modificationChanged.connect(self._show_source)
+
+    def refresh_colors(self):
+        # 语法着色会发送 textChanged，换主题时须保留已有诊断与修改状态。
+        with QSignalBlocker(self.editor):
+            self.highlighter.set_dark(theme_for(self) is NIGHT)
+        self.editor.refresh_selections()
+        self.editor.numbers.update()
+
+    def _show_source(self, modified):
+        extra = "　编辑内容尚未保存，测试与导出仍用原脚本。" if modified else ""
+        self.status.setText(self._source_note + extra)
+        result_label(self.status, "warning" if modified else "muted")
 
     def _clear_results(self):
         if self.results.count():
@@ -348,9 +399,10 @@ class CodePage(QWidget):
         super().resizeEvent(event)
         self._arrange_buttons()
 
-    def show_card(self, key, title, code, desc, auto_strings, custom, handwritten):
+    def show_card(self, key, title, code, desc, auto_strings, custom, source_note):
         """换了卡才重新载入代码，正在写的内容不会被刷新冲掉。"""
         self.title.setText(title)
+        self.title.setToolTip(title)
         self.desc.setPlainText(desc)
         for index, edit in enumerate(self.strings):
             edit.setPlaceholderText(auto_strings[index] if index < len(auto_strings) else "")
@@ -360,8 +412,8 @@ class CodePage(QWidget):
             self.editor.setPlainText(code)
             self.editor.document().setModified(False)
         self.card_key = key
-        self.status.setText("这张卡用手写脚本：导出和测试都用这份，积木不再生成。" if handwritten else
-                            "现在显示的是积木生成的脚本，保存后这张卡就改用手写脚本。")
+        self._source_note = source_note + "　点「保存脚本」后使用整卡手写 Lua。"
+        self._show_source(self.editor.document().isModified())
 
     def text(self):
         return self.editor.toPlainText()
@@ -372,6 +424,46 @@ class CodePage(QWidget):
     def set_text(self, text):
         self.editor.setPlainText(text)
         self.editor.document().setModified(True)
+
+    def open_external(self, tab):
+        from PyQt5.QtCore import QUrl
+        from PyQt5.QtGui import QDesktopServices
+        from PyQt5.QtWidgets import QMessageBox
+        from atomic_file import atomic_output
+        from common import _tab_log
+        path = _script_path(tab)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            text = self.text()
+            existing = path.read_text(encoding="utf-8-sig") if path.is_file() else None
+            if existing != text:
+                if existing is not None and QMessageBox.question(
+                        self, "外部脚本有不同内容", f"要用脚本页的内容覆盖以下文件吗？\n{path}\n"
+                        "选择「否」会保留文件，可点「重新载入」查看外部修改。",
+                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                    return
+                with atomic_output(path) as temp:
+                    Path(temp).write_text(text, encoding="utf-8")
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                raise OSError("未找到能打开 Lua 的外部编辑器")
+        except (OSError, ValueError) as error:
+            _tab_log(f"外部脚本打开失败 {path}：{error}")
+            self.show_lines([("×", f"{path} · {error}")])
+            return
+        self.show_lines([("…", "已用外部编辑器打开，改完保存后点「重新载入」")])
+
+    def reload_external(self, tab):
+        from common import _tab_log
+        path = _script_path(tab)
+        try:
+            self.set_text(path.read_text(encoding="utf-8-sig"))
+            self.show_lines([("√", "已从外部文件载入，点「保存脚本」后才生效")])
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError) as error:
+            _tab_log(f"外部脚本载入失败 {path}：{error}")
+            self.show_lines([("×", f"{path} · {error}")])
+        return True
 
     def show_lines(self, lines):
         """检查结果：写了行号的可以点击跳过去，出错的行在代码里标出来。"""
@@ -386,6 +478,7 @@ class CodePage(QWidget):
                 if mark != "√":
                     marks.setdefault(line, text)
             self.results.addItem(item)
+        self.results.setVisible(bool(self.results.count()))
         self.editor.set_marks(marks)
 
     def _jump(self, item):

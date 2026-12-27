@@ -11,6 +11,17 @@ _NUMBERS = str.maketrans("一二三四五六七八九两", "1234567892")
 _TRIGGERS = ("攻击宣言", "召唤成功", "特殊召唤成功", "被送去墓地", "送去墓地", "反转", "被除外",
              "造成战斗伤害", "发动怪兽效果", "魔法卡发动", "陷阱卡发动", "准备阶段", "结束阶段", "主要阶段")
 _ZONES = ("手卡", "卡组", "墓地", "场上", "除外", "额外卡组", "怪兽区域", "魔法与陷阱区域")
+_LINK = re.compile(r"[。；，]?(?:那之后|之后|然后|(?<!不)再(?!度|次)|并且|并(?!非|未|不)|同时)，?|[。；，]")
+_ACTOR = r"(自己和对方|自己与对方|自己|对方|双方|各自)(?:玩家)?(?:各自|各|分别)?"
+_DISCARD = re.compile(r"(?:" + _ACTOR + r")?(?:从手卡)?(?:丢弃(\d+)张手卡|(?:选|将|把)?(\d+)张手卡丢弃)")
+_PROHIBITED = re.compile(r"(?:不能|不可(?:以)?|不得|无法|不会|不受|不被|没有|不进行|禁止|免于|防止)[^，。；]*?"
+                         r"(?:抽|丢弃|伤害|回复|恢复|召唤|破坏|除外|无效|送去墓地|加入手卡|回到|支付)")
+
+
+def _players(actor, default=0):
+    if actor in ("双方", "各自", "自己和对方", "自己与对方"):
+        return (0, 1)
+    return (int(actor == "对方") if actor else default,)
 
 
 def _criterion(kind, label, **values):
@@ -28,23 +39,24 @@ def _amounts(body, operation):
     for match in re.finditer(r"(?:支付|付出)" + _AMOUNT + r"(?:点)?(?:基本分|LP)", body, re.I):
         n = int(match[1])
         yield _criterion("pay_lpcost", f"自己支付 {n} 基本分", player=0, value=n)
-    for match in re.finditer(r"(自己|对方|双方|各自)?(?:从卡组)?抽" + _AMOUNT + r"张", operation):
+    for match in re.finditer(r"(?:" + _ACTOR + r")?(?:从(?:各自的?|自己(?:的)?)?卡组)?(?:各自|各|分别)?抽" + _AMOUNT + r"张", operation):
         n = int(match[2])
-        players = (0, 1) if match[1] in ("双方", "各自") else (int(match[1] == "对方"),)
-        for player in players:
+        if not match[1] and re.search(r"双方|对方|各自|玩家|其中[一1]方|控制者|持有者|那[一1]方", operation[:match.start()]):
+            yield _criterion("review", "请确认抽卡的玩家")
+            continue
+        for player in _players(match[1]):
             yield _criterion("draw", f"{'对方' if player else '自己'}抽 {n} 张", player=player, value=n)
-    for match in re.finditer(r"(自己|对方|双方)?(?:基本分)?(?:受到|造成|承受)?"+_AMOUNT+r"(?:点|分)?的?(?:效果)?伤害", operation):
+    for match in re.finditer(r"(?:" + _ACTOR + r")?(?:基本分)?(?:受到|造成|承受)?"+_AMOUNT+r"(?:点|分)?的?(?:效果)?伤害", operation):
         if operation[:match.start()].rstrip().endswith(("×", "*", "x", "X", "＋", "+", "－", "-", "÷", "/")):
             yield _criterion("review", "伤害含动态计算，请核对实际数值")
             continue
         n = int(match[2])
-        players = (0, 1) if match[1] == "双方" else (int(match[1] != "自己"),)
-        for player in players:
+        for player in _players(match[1], default=1):
             yield _criterion("damage", f"{'对方' if player else '自己'}受到 {n} 伤害", player=player, value=n)
-    for match in re.finditer(r"(自己|对方)?(?:的基本分)?(?:恢复|回复)(自己|对方)?"+_AMOUNT+r"(?:点)?(?:基本分|LP)?", operation):
+    for match in re.finditer(r"(?:" + _ACTOR + r")?(?:的基本分)?(?:恢复|回复)(?:" + _ACTOR + r")?"+_AMOUNT+r"(?:点)?(?:基本分|LP)?", operation):
         n = int(match[3])
-        player = int("对方" in match.groups()[:2])
-        yield _criterion("recover", f"{'对方' if player else '自己'}恢复 {n} 基本分", player=player, value=n)
+        for player in _players(match[2] or match[1]):
+            yield _criterion("recover", f"{'对方' if player else '自己'}恢复 {n} 基本分", player=player, value=n)
 
 
 def _outcomes(operation):
@@ -63,7 +75,13 @@ def _outcomes(operation):
     for word, zone, label in (("加入手卡|回到手卡", "hand", "移入手卡"), ("送去墓地|送入墓地|送墓", "grave", "送去墓地"),
                               ("除外", "banished", "除外"), ("回到卡组|回卡组", "deck", "回到卡组")):
         if re.search(word, operation):
-            yield _criterion("move", label + "后的数量", zone=zone)
+            source = re.search(r"从(卡组|墓地|手卡|额外卡组)(?:中)?(?:把|将|选出?|选择)?(\d+)(?:只|张)(?!以上|以下|为止)", operation)
+            extra = {}
+            if source:
+                extra = dict(origin={"卡组": "deck", "墓地": "grave", "手卡": "hand", "额外卡组": "extra"}[source[1]],
+                             value=int(source[2]))
+                label = f"从{source[1]}{label} {source[2]} 张"
+            yield _criterion("move", label + "后的数量", zone=zone, **extra)
     if "破坏" in operation:
         yield _criterion("destroy", "发生破坏且对象离开原区域")
     if "表示形式" in operation and "不能" in operation:
@@ -84,6 +102,38 @@ def _outcomes(operation):
             yield _criterion(key, match[0], value=int(match[1]), change=action)
 
 
+def _steps(action):
+    action = re.sub(r"\s*([。；，])\s*", r"\1", action)
+    start, relation = 0, "起始"
+    for match in _LINK.finditer(action):
+        part = action[start:match.start()].strip()
+        if match[0] == "，" and part.startswith(("每次", "如果", "若")):
+            continue
+        if part:
+            yield relation, part
+        link = match[0].strip("。；，")
+        relation = "并列" if link.startswith(("并", "同时")) else "之后" if link else "分句"
+        start = match.end()
+    if action[start:].strip():
+        yield relation, action[start:].strip()
+
+
+def _step_criteria(fragment):
+    if _PROHIBITED.search(fragment):
+        return [_criterion("review", "限制或否定效果，需核对是否被禁止 " + fragment[:80])]
+    items = [*_amounts(fragment, fragment), *_outcomes(fragment)]
+    discard = _DISCARD.fullmatch(fragment)
+    if discard:
+        value = int(discard[2] or discard[3])
+        if value > 0:
+            for player in _players(discard[1]):
+                items.append(_criterion("discard", f"{'对方' if player else '自己'}丢弃 {value} 张手卡",
+                                        player=player, value=value))
+    if not items or not discard and "丢弃" in fragment:
+        items.append(_criterion("review", "需人工核对 " + fragment[:80]))
+    return items
+
+
 def decompose(number, body, header):
     normalized = _numbers(body).replace(",", "，").replace(";", "；")
     limits = count_limits(number, body, header)
@@ -93,23 +143,32 @@ def decompose(number, body, header):
     before = clauses[0] if len(clauses) == 2 else ""
     action = clauses[-1].strip()
     costs = re.findall(r"(?:丢弃|支付|取除|解放|付出|把[^，。；]+?(?:送去墓地|除外))[^，。；]*", before)
-    targets = re.findall(r"以([^，。；]+?)为对象", before)
+    targets = re.findall(r"(?<!不)以([^，。；]+?)为对象", before)
+    non_target = bool(re.search(r"非取对象|不取对象|不以[^，。；]*为对象|处理时(?:再)?选", normalized))
     triggers = [key for key in _TRIGGERS if key in before]
-    criteria = list(_amounts(normalized, action)) + list(_outcomes(action))
+    steps = list(_steps(action))
+    criteria = list(_amounts(before, ""))
+    for index, (relation, part) in enumerate(steps):
+        items = _step_criteria(part)
+        if index and relation == "并列" and not any(item["kind"] == "review" for item in items):
+            items.append(_criterion("review", "已拆分并列动作，处理时点需人工核对"))
+        if len(steps) > 1:
+            for item in items:
+                item.update(step=index, relation=relation)
+        criteria.extend(items)
+    if non_target:
+        criteria.append(_criterion("non_target", "发动时不取对象"))
     if re.search(r"(?:这张卡|本卡)的?攻击宣言", before):
         criteria.append(_criterion("self_attack", "由本卡宣言攻击"))
     if re.search(r"(?:这张卡|本卡)[^，。；]*?(?:送去墓地|送入墓地|送墓)", before):
         criteria.append(_criterion("self_grave", "本卡实际送去墓地", by_effect="被效果" in before))
-    for fragment in re.split(r"。|那之后[，,]|然后[，,]?", action):
-        if fragment.strip() and not list(_outcomes(fragment)) and not list(_amounts(fragment, fragment)):
-            criteria.append(_criterion("review", "需人工核对 " + fragment.strip()[:80]))
     if not criteria:
         criteria.append(_criterion("review", "未识别可独立核对的处理结果，请人工复核"))
     return {"effect": number, "basis": body.strip(), "shared_rules": header.strip(),
             "condition": before, "trigger": triggers,
             "timing": "场合" if "场合" in before else "时" if "时" in before else "自动",
             "cost": costs, "targets": targets, "operation": action,
-            "steps": [s.strip() for s in re.split(r"。|那之后[，,]|然后[，,]?", action) if s.strip()],
+            "steps": [part for _, part in steps], "relations": [relation for relation, _ in steps],
             "zones": [word for word in _ZONES if word in body],
             "limits": [label for label, _ in limits],
             "limit": limits[0][1] if len(limits) == 1 else None,

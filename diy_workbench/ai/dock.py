@@ -2,7 +2,7 @@
 
 from PyQt5.QtCore import QByteArray, QEvent, QObject, QTimer, Qt
 from PyQt5.QtGui import QResizeEvent
-from PyQt5.QtWidgets import QDockWidget, QHBoxLayout, QMainWindow, QToolButton, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QDockWidget, QMainWindow, QToolButton, QVBoxLayout, QWidget
 
 from .file_jobs import FileJobs, read_json, write_json
 
@@ -11,10 +11,12 @@ def make_shell(app):
     shell = QMainWindow(app)
     shell.setWindowFlags(Qt.Widget)
     central = QWidget(shell)
+    central.setObjectName("workspace")
     central.setLayout(app.hbox)
     shell.setCentralWidget(central)
     root = QVBoxLayout(app)
     root.setContentsMargins(0, 0, 0, 0)
+    root.setSpacing(0)
     root.addWidget(shell)
     app._workspace_shell = shell
 
@@ -43,33 +45,16 @@ class AssistantDock(QObject):
         self.dock.setAllowedAreas(Qt.RightDockWidgetArea | Qt.LeftDockWidgetArea)
         app._workspace_shell.addDockWidget(Qt.RightDockWidgetArea, self.dock)
         self.dock.hide()
-        self._add_toggle()
+        self.toggle = QToolButton(app)
+        self.toggle.setText("伊格尼斯")
+        self.toggle.setToolTip("打开伊格尼斯，协助制作和检查卡片")
+        self.toggle.setCheckable(True)
+        self.toggle.toggled.connect(self.set_visible)
         self.dock.visibilityChanged.connect(self._visibility)
         self.dock.topLevelChanged.connect(lambda *_: QTimer.singleShot(0, self._refit))
         self.bind_manager()
         self._restore_layout()
         app.installEventFilter(self)
-
-    def _add_toggle(self):
-        combo = self.app.combo_box
-        parent = combo.parentWidget()
-        layout = parent.layout()
-        index = layout.indexOf(combo)
-        layout.removeWidget(combo)
-        bar = QWidget(parent)
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(4)
-        row.addWidget(combo, 1)
-        self.toggle = QToolButton()
-        self.toggle.setText("伊格尼斯")
-        self.toggle.setToolTip("展开或收起全局 AI 面板")
-        self.toggle.setCheckable(True)
-        self.toggle.toggled.connect(self.set_visible)
-        row.addWidget(self.toggle)
-        layout.insertWidget(index, bar)
-        from diy_workbench.card_text_button import CardTextButton
-        row.insertWidget(1, CardTextButton(self.app))
 
     def set_visible(self, shown):
         created = shown and self.controller is None

@@ -11,7 +11,7 @@ from .test_templates import TEMPLATES, apply_template, effect_texts, required
 MAX_SCENARIOS = 60
 MAX_INTENTS = 30
 # 编译规则、实体选择或选区应答改变后，旧记录不能沿用。
-DUEL_REVISION = "4.5"
+DUEL_REVISION = "4.6"
 CHECKS = {"count", "lp", "atk", "def", "level", "disabled", "faceup", "overlay", "counter", "event", "drawn", "offered"}
 COMMANDS = {"activate", "summon", "spsummon", "mset", "sset", "reposition", "attack", "battle", "main2", "end_turn", "flip"}
 ZONES = {"deck", "hand", "grave", "banished", "extra", "mzone", "szone", "fzone", "pzone"}

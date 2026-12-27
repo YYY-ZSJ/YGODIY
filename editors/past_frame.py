@@ -58,7 +58,7 @@ def switch_card_type(editor):
     editor.update_text()
     if editor.card_type == '怪兽卡':
         if editor.MT_type_hbox.parent():
-            editor.past_layout.removeItem(editor.MT_type_hbox)
+            editor.stat_rows.removeItem(editor.MT_type_hbox)
             editor.MT_type_label.setVisible(False)
             editor.MT_type_selector.setVisible(False)
         editor.detail_info_item.setVisible(True)
@@ -83,19 +83,19 @@ def switch_card_type(editor):
             editor.attribute_item.setPixmap(QPixmap(rpath(editor.attr_dict[editor.language]['罠'])))
 
         if editor.MT_type_hbox.parent() is None:
-            editor.past_layout.insertLayout(4, editor.MT_type_hbox)
+            editor.stat_rows.place(editor.MT_type_hbox)
             editor.MT_type_label.setVisible(True)
             editor.MT_type_selector.setVisible(True)
 
         editor.update_MT_type()
         editor.MT_type_item.setVisible(True)
 
-        editor.past_layout.removeItem(editor.link_vbox)
+        editor.stat_rows.removeItem(editor.link_vbox)
         for btn in editor.link_btn_list:
             btn.setVisible(False)
         if editor.LB_info_hbox.parent():
-            editor.past_layout.removeItem(editor.LB_info_hbox)
-            editor.past_layout.removeWidget(editor.LB_text_edit)
+            editor.stat_rows.removeItem(editor.LB_info_hbox)
+            editor.stat_rows.removeWidget(editor.LB_text_edit)
         editor.LB_level_label.setVisible(False)
         editor.LB_level_edit.setVisible(False)
         editor.LB_ratio_label.setVisible(False)
@@ -263,8 +263,8 @@ def update_detail_info(editor):
     editor.update_lb_status()
     if editor.detail_extra1 == '灵摆':
         if not editor.LB_info_hbox.parent():
-            editor.past_layout.insertLayout(9, editor.LB_info_hbox)
-            editor.past_layout.insertWidget(10, editor.LB_text_edit)
+            editor.stat_rows.place(editor.LB_info_hbox)
+            editor.stat_rows.place(editor.LB_text_edit)
         editor.LB_level_label.setVisible(True)
         editor.LB_level_edit.setVisible(True)
         editor.LB_ratio_label.setVisible(True)
@@ -274,8 +274,8 @@ def update_detail_info(editor):
         editor.LB_text_edit.setVisible(True)
     else:
         if editor.LB_info_hbox.parent():
-            editor.past_layout.removeItem(editor.LB_info_hbox)
-            editor.past_layout.removeWidget(editor.LB_text_edit)
+            editor.stat_rows.removeItem(editor.LB_info_hbox)
+            editor.stat_rows.removeWidget(editor.LB_text_edit)
         editor.LB_level_label.setVisible(False)
         editor.LB_level_edit.setVisible(False)
         editor.LB_ratio_label.setVisible(False)
@@ -286,13 +286,13 @@ def update_detail_info(editor):
 
     if editor.detail_call_way == '超量':
         if not editor.rank_box.parent():
-            editor.past_layout.insertLayout(7, editor.rank_box)
+            editor.stat_rows.place(editor.rank_box)
             editor.rank_label.setVisible(True)
             editor.rank_zero_btn.setVisible(True)
             for btn in editor.rank_star_btn_list:
                 btn.setVisible(True)
         if editor.level_box.parent():
-            editor.past_layout.removeItem(editor.level_box)
+            editor.stat_rows.removeItem(editor.level_box)
             editor.level_label.setVisible(False)
             editor.level_zero_btn.setVisible(False)
             for btn in editor.level_star_btn_list:
@@ -303,13 +303,13 @@ def update_detail_info(editor):
 
         editor.DEF_edit.setDisabled(True)
         if editor.level_box.parent():
-            editor.past_layout.removeItem(editor.level_box)
+            editor.stat_rows.removeItem(editor.level_box)
             editor.level_label.setVisible(False)
             editor.level_zero_btn.setVisible(False)
             for btn in editor.level_star_btn_list:
                 btn.setVisible(False)
         if editor.rank_box.parent():
-            editor.past_layout.removeItem(editor.rank_box)
+            editor.stat_rows.removeItem(editor.rank_box)
             editor.rank_label.setVisible(False)
             editor.rank_zero_btn.setVisible(False)
             for btn in editor.rank_star_btn_list:
@@ -317,13 +317,13 @@ def update_detail_info(editor):
     else:
         editor.DEF_edit.setEnabled(True)
         if not editor.level_box.parent():
-            editor.past_layout.insertLayout(7, editor.level_box)
+            editor.stat_rows.place(editor.level_box)
             editor.level_label.setVisible(True)
             editor.level_zero_btn.setVisible(True)
             for btn in editor.level_star_btn_list:
                 btn.setVisible(True)
         if editor.rank_box.parent():
-            editor.past_layout.removeItem(editor.rank_box)
+            editor.stat_rows.removeItem(editor.rank_box)
             editor.rank_label.setVisible(False)
             editor.rank_zero_btn.setVisible(False)
             for btn in editor.rank_star_btn_list:
@@ -331,11 +331,11 @@ def update_detail_info(editor):
 
     if editor.detail_call_way == '连接':
         if not editor.link_vbox.parent():
-            editor.past_layout.insertLayout(8, editor.link_vbox)
+            editor.stat_rows.place(editor.link_vbox)
         for btn in editor.link_btn_list:
             btn.setVisible(True)
     else:
-        editor.past_layout.removeItem(editor.link_vbox)
+        editor.stat_rows.removeItem(editor.link_vbox)
         for btn in editor.link_btn_list:
             btn.setVisible(False)
 
@@ -351,20 +351,20 @@ def hide_monster_items(editor):
             if widget:
                 widget.setVisible(False)
     editor.attribute_label.setVisible(False)
-    editor.past_layout.removeItem(editor.detail_info_hbox)
-    editor.past_layout.removeItem(editor.ATK_DEF_hbox)
-    editor.past_layout.removeItem(editor.attribute_hbox)
+    editor.stat_rows.removeItem(editor.detail_info_hbox)
+    editor.stat_rows.removeItem(editor.ATK_DEF_hbox)
+    editor.stat_rows.removeItem(editor.attribute_hbox)
 
     editor.level_label.setVisible(False)
     editor.level_zero_btn.setVisible(False)
     for btn in editor.level_star_btn_list:
         btn.setVisible(False)
-    editor.past_layout.removeItem(editor.level_box)
+    editor.stat_rows.removeItem(editor.level_box)
     editor.rank_label.setVisible(False)
     editor.rank_zero_btn.setVisible(False)
     for btn in editor.rank_star_btn_list:
         btn.setVisible(False)
-    editor.past_layout.removeItem(editor.rank_box)
+    editor.stat_rows.removeItem(editor.rank_box)
 
     editor.ATK_DEF_type_label.setVisible(False)
     editor.ATK_DEF_type_toggle.setVisible(False)
@@ -383,11 +383,11 @@ def reappear_monster_items(editor):
                 widget.setVisible(True)
     editor.attribute_label.setVisible(True)
     if not editor.detail_info_hbox.parent():
-        editor.past_layout.insertLayout(4, editor.detail_info_hbox)
+        editor.stat_rows.place(editor.detail_info_hbox)
     if not editor.attribute_hbox.parent():
-        editor.past_layout.insertLayout(6, editor.attribute_hbox)
+        editor.stat_rows.place(editor.attribute_hbox)
     if not editor.ATK_DEF_hbox.parent():
-        editor.past_layout.insertLayout(7, editor.ATK_DEF_hbox)
+        editor.stat_rows.place(editor.ATK_DEF_hbox)
 
     if not editor.detail_call_way == '超量':
         editor.level_label.setVisible(True)
@@ -395,14 +395,14 @@ def reappear_monster_items(editor):
         for btn in editor.level_star_btn_list:
             btn.setVisible(True)
         if not editor.level_box.parent():
-            editor.past_layout.insertLayout(7, editor.level_box)
+            editor.stat_rows.place(editor.level_box)
     else:
         editor.rank_label.setVisible(True)
         editor.rank_zero_btn.setVisible(True)
         for btn in editor.rank_star_btn_list:
             btn.setVisible(True)
         if not editor.rank_box.parent():
-            editor.past_layout.insertLayout(7, editor.rank_box)
+            editor.stat_rows.place(editor.rank_box)
 
     editor.ATK_DEF_type_label.setVisible(True)
     editor.ATK_DEF_type_toggle.setVisible(True)

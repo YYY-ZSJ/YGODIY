@@ -234,6 +234,8 @@ def filter_noun(reader, filters, default="卡"):
             pre.insert(0, dict(POS_ZH)[f["position"]] + "的")
         elif b == "f_not_self":
             pre.insert(0, "这张卡以外的")
+        elif b == "f_equip_target":
+            pre.insert(0, "这张卡能装备的")
         elif b == "f_controller":
             pre.insert(0, "%s的" % dict(PLAYERS)[f["who"]])
         elif b == "f_card_owner":

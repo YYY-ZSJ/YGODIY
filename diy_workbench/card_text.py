@@ -68,7 +68,8 @@ def editor_text(fields):
 
 
 def write(path, text):
-    with open(path, "w", encoding="utf-8") as handle:
+    from atomic_file import atomic_output
+    with atomic_output(path) as temp, open(temp, "w", encoding="utf-8") as handle:
         handle.write(text + "\n")
 
 

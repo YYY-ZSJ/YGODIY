@@ -48,11 +48,6 @@ class ChatView(QScrollArea):
         self.root.addWidget(self.bottom_gap)
         self.root.addStretch(1)
         self.setWidget(self.container)
-        self.verticalScrollBar().setStyleSheet(
-            "QScrollBar:vertical{background:#f0f3f8;width:9px;margin:0;}"
-            "QScrollBar::handle:vertical{background:#c0cada;border-radius:4px;min-height:28px;}"
-            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}"
-            "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:transparent;}")
         self.rows, self.messages, self.heights, self.expanded = {}, [], {}, {}
         self.offsets, self.indices = [0], {}
         self._follow, self._moving, self._updating = True, False, False

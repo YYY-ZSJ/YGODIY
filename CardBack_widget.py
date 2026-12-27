@@ -87,12 +87,16 @@ class CardBackWidget(QWidget):
         self.save_hbox.addWidget(self.save_image_button)
         self.save_hbox.addWidget(self.setting_btn)
 
-        self.back_layout.addLayout(self.type_hbox)
-        self.back_layout.addLayout(self.logo_hbox)
-        self.back_layout.addLayout(self.toggle_hbox)
+        from editors.card_form import group
+        self.back_layout.setContentsMargins(14, 14, 14, 14)
+        self.back_layout.setSpacing(12)
+        box = group(self.back_layout, "卡背样式", "card")
+        box.addLayout(self.type_hbox)
+        box.addLayout(self.logo_hbox)
+        box.addLayout(self.toggle_hbox)
+        box = group(self.back_layout, "导出", "export")
+        box.addLayout(self.save_hbox)
         self.back_layout.addStretch(1)
-        self.back_layout.addLayout(self.save_hbox)
-        self.back_layout.setContentsMargins(0, 5, 0, 0)
         self.setLayout(self.back_layout)
 
         pass
@@ -166,8 +170,8 @@ class CardBackWidget(QWidget):
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
         self.parent_app.back_scene.render(painter, QRectF(image.rect()), self.parent_app.back_scene.sceneRect())
         painter.end()
-        from print_export import save_image
-        save_image(image, file_name, "PNG" if self.output_format == 0 else "JPG")
-        pass
+        from print_export import save_image, warn_save_failed
+        if not save_image(image, file_name, "PNG" if self.output_format == 0 else "JPG"):
+            warn_save_failed(self, file_name)
 
     pass

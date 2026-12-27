@@ -13,11 +13,11 @@ import uuid
 from collections import Counter
 from copy import deepcopy
 
-from PyQt5.QtCore import QTimer, QUrl
-from PyQt5.QtGui import QDesktopServices, QResizeEvent
-from PyQt5.QtWidgets import QDialog, QFileDialog, QMessageBox, QScrollArea, QTabWidget, QVBoxLayout, QWidget
+from PyQt5.QtCore import QTimer
+from PyQt5.QtGui import QResizeEvent
+from PyQt5.QtWidgets import QDialog, QFileDialog, QMessageBox, QScrollArea, QVBoxLayout, QWidget
 
-from . import dialogs, store
+from . import dialogs, script_status, store
 from .code_page import CodePage
 from .effect_page import EffectPage
 from .installed_page import InstalledPage
@@ -46,7 +46,6 @@ class Workbench:
         self._core = None
         self._core_lock = threading.Lock()
         self._last_check = {}            # 卡片 uid → (检查版本，沙盒结果)
-        self.focus = False               # 专注模式：隐藏卡图，地方都给积木
         self._number_indexes = {}
         self._known = {}                 # 卡包装进去的文件名 → MDPro3 里已有的卡号 {卡号: 谁占用}
         self._setcodes = {}              # 卡包装进去的文件名 → 别的扩展包用掉的字段 {编号: (名字, 来源)}
@@ -60,20 +59,22 @@ class Workbench:
             self.panel.setStyleSheet(editor.styleSheet())
         root = QVBoxLayout(self.panel)
         root.setContentsMargins(0, 0, 0, 0)
-        self.tabs = QTabWidget()
+        from desktop.pages import PageStack
+        self.tabs = PageStack()
+        self.tabs.currentChanged.connect(self.tabs.updateGeometry)
         self.effect_page = EffectPage()
         self.pack_page = PackPage()
         self.card_page = QScrollArea()           # 「卡面」页：里面放借来的 OCG 编辑器
         self.card_page.setWidgetResizable(True)
         self.card_page.setFrameShape(QScrollArea.NoFrame)
         self._editor_slot = None                 # 借走编辑器时占住它在模式栈里的位置，模式序号不变
-        self.tabs.addTab(self.effect_page, "效果")
-        self.tabs.addTab(self.card_page, "卡面")
-        self.tabs.addTab(self.pack_page, "卡包")
+        self.tabs.addWidget(self.effect_page)
+        self.tabs.addWidget(self.card_page)
+        self.tabs.addWidget(self.pack_page)
         self.code_page = CodePage()
         self.installed_page = InstalledPage()
-        self.tabs.addTab(self.code_page, "脚本")
-        self.tabs.addTab(self.installed_page, "已安装")
+        self.tabs.addWidget(self.code_page)
+        self.tabs.addWidget(self.installed_page)
         self.tabs.currentChanged.connect(self._tab_changed)
         root.addWidget(self.tabs)
         app.stacked_widget.addWidget(self.panel)
@@ -96,8 +97,11 @@ class Workbench:
         ep.media_requested.connect(self._edit_media)
         ep.card_data_requested.connect(self._edit_card_data)
         ep.export_requested.connect(lambda: (self.tabs.setCurrentWidget(self.pack_page), self._export(True)))
-        ep.edit_card_requested.connect(lambda: self.tabs.setCurrentWidget(self.card_page))
+        ep.edit_card_requested.connect(lambda: self.app.combo_box.setCurrentIndex(0))
         ep.focus_toggled.connect(self._set_focus)
+        ep.focus_button.setChecked(True)
+        self.installed_page.back_requested.connect(lambda: self.tabs.setCurrentWidget(pp))
+        pp.installed_requested.connect(lambda: self.tabs.setCurrentWidget(self.installed_page))
         pp.card_selected.connect(self._select_card)
         pp.settings_changed.connect(self._settings_changed)
         pp.assign_codes.connect(self._assign_codes)
@@ -115,6 +119,8 @@ class Workbench:
         pp.find_setcode.connect(self._find_setcode)
         pp.recheck.connect(self._recheck)
         pp.reset_target.connect(self._reset_target)
+        from .studio import Studio
+        self.studio = Studio(self)
 
     # ------------------------------------------------------------ 模式
 
@@ -131,15 +137,15 @@ class Workbench:
 
     def leave(self):
         self._borrow_editor(False)
-        self.app.view.setVisible(True)
-        self._set_shares(1, 1)                   # 别的模式还是原来的 1:1
+        self.app.preview.setVisible(True)
+        self._set_shares(10, 11)
 
     def _set_focus(self, on):
         """专注模式：隐藏卡图（左边的卡包、卡片列表还在，可以切卡）；关掉时卡面重新适配。"""
         self.focus = on
         self.effect_page.editor.set_wide(on)     # 地方够了：积木栏、积木列表、选项三栏并排
         if self.active():
-            self.app.view.setVisible(self._shows_card())
+            self.app.preview.setVisible(self._shows_card())
             if not on:
                 QTimer.singleShot(0, self._refit)
 
@@ -148,7 +154,7 @@ class Workbench:
         hbox = getattr(self.app, "hbox", None)
         if hbox is None:
             return
-        hbox.setStretchFactor(self.app.view, view)
+        hbox.setStretchFactor(self.app.preview, view)
         hbox.setStretchFactor(self.app.right_widget, panel)
         QTimer.singleShot(0, self._refit)
 
@@ -164,7 +170,7 @@ class Workbench:
             if self.tabs.currentWidget() is self.pack_page:
                 self._invalidate_index()
             self._borrow_editor(self.tabs.currentWidget() is self.card_page)
-            self.app.view.setVisible(self._shows_card())
+            self.app.preview.setVisible(self._shows_card())
             QTimer.singleShot(0, self._refit)
             self.refresh()
 
@@ -281,6 +287,8 @@ class Workbench:
             setcode_text = "、".join(names) or "无"
         note = "卡包「%s」· %d 张 · %s" % ((pack or {}).get("title", ""), len((pack or {}).get("tabs", [])),
                                        self._target_text(short=True))
+        self.effect_page.script_status.setText(self._script_note(tab, result))
+        self.effect_page.editor.handwritten = bool(diy.get("script"))
         self.effect_page.editor.restore_script.setEnabled("before_script_blocks" in diy)
         notes = store.conversion_notes(diy)
         self.effect_page.legacy_review.setVisible(bool(notes))
@@ -311,6 +319,8 @@ class Workbench:
                                  self._code_status(settings, tabs, known), self._setname_conflicts(pack, settings, other),
                                  row_at=lambda index: self._pack_row(tabs[index], tab_now, settings, known, codes, counter_names),
                                  fields_ready=known is not None)
+        self.pack_page.overview_note.setText(
+            f"卡包「{pack.get('title', '')}」· {len(tabs)} 张　{script_status.pack_summary(tabs)}")
 
         self.counters.show_pack(selected_counter)
         self.tokens.show_pack()
@@ -324,13 +334,11 @@ class Workbench:
         rec = res.rec
         kind = store.describe(rec).split(" · ")[0]
         names = "、".join(self._setname(c, settings) for c in diy.get("setcodes", []))
-        effects = "%d 个效果" % n if n else ("（通常怪兽）" if rec["type"] & 0x10 else "没有效果")
-        if not n:
-            text = "—"
-        else:
-            text = "一致" if self._text_same(tab, res) else "不同"
+        effects = script_status.source(tab) if diy.get("script") else f"积木生成 · {n} 个效果" if n else "无积木效果"
+        changed = script_status.differences(tab, res, self._card_text(tab))
+        text = "不同 · " + changed if changed else "一致" if res.has_reading else "—"
         error = res.error or next((message for level, message in res.issues if level == "错误"), "")
-        check = "× " + error if error else "√ 通过" if n else "—"
+        check = "× " + error if error else "√ 静态检查" if n or diy.get("script") else "—"
         code_problem = ""
         if rec["code"] and known is not None and rec["code"] in known:
             code_problem = "卡号 %d 已被%s占用，不能用" % (rec["code"], known[rec["code"]])
@@ -687,7 +695,8 @@ class Workbench:
         lua = result.lua.encode("utf-8")
         stamp, inputs = check_inputs(tab, pack)
         inputs = deepcopy(inputs)
-        pending = (stamp, [("…", "正在测试沙盒里检查……")])
+        source = ("·", self._script_note(tab, result))
+        pending = (stamp, [source, ("…", "正在测试沙盒里检查……")])
         self._last_check[uid] = pending
         self._busy = True
 
@@ -720,6 +729,7 @@ class Workbench:
                 loaded, errs = value
                 lines = [("√", "脚本能被引擎加载、注册效果，发动检查没有出错（测试沙盒）")] if loaded and not errs else \
                     [("×", "脚本没有被读到")] if not loaded else [("×", e) for e in dict.fromkeys(errs)]
+            lines.insert(0, source)
             self._last_check[uid] = (stamp, lines)
             self.effect_page.set_check_lines(lines, reveal=False)
             if self.code_page.card_key == uid and not self.code_page.editor.document().isModified():
@@ -739,6 +749,12 @@ class Workbench:
 
     # ------------------------------------------------------------ 脚本页
 
+    def _script_note(self, tab, result):
+        text = script_status.describe(tab, result, face=self._card_text(tab))
+        if self.code_page.card_key == tab.get("_card_uid") and self.code_page.editor.document().isModified():
+            text += "　脚本页有未保存的修改。"
+        return text
+
     def _refresh_code(self, tab, pack=None):
         diy = store.card_diy(tab)
         result = store.generate(tab, self.counters.labels(pack or self.current()[1]))
@@ -746,7 +762,8 @@ class Workbench:
         code = str(data.get("cardpass") or "")
         title = "c%s.lua  ·  %s" % (code or "（还没有卡号）", data.get("name", ""))
         self.code_page.show_card(tab.get("_card_uid"), title, diy.get("script") or result.lua, result.desc or data.get("effect_text", ""),
-                                 result.strings or [], diy.get("strings") or {}, bool(diy.get("script")))
+                                 result.strings or [], diy.get("strings") or {},
+                                 script_status.describe(tab, result, face=self._card_text(tab)))
         if not self.code_page.editor.document().isModified():
             self.code_page.show_lines(self._checked_lines(tab, pack or self.current()[1]))
 
@@ -823,35 +840,24 @@ class Workbench:
         if tab is None:
             return
         path, _ = QFileDialog.getSaveFileName(self.panel, "导出代码图片", "c%s.png" % ((tab.get("data") or {}).get("cardpass") or "script"), "PNG 图片 (*.png)")
-        if path and self.code_page.render_image().save(path):
-            self.code_page.show_lines([("√", "代码图片已保存到 %s" % path)])
-
-    def _script_path(self, tab):
-        from ygopack import mdpro3
-        folder = os.path.join(mdpro3.app_dir(), "DIY脚本")
-        os.makedirs(folder, exist_ok=True)
-        return os.path.join(folder, "c%s.lua" % ((tab.get("data") or {}).get("cardpass") or tab.get("_card_uid")))
+        if path:
+            from print_export import write_image
+            if write_image(self.code_page.render_image(), path, "PNG"):
+                self.code_page.show_lines([("√", "代码图片已保存到 %s" % path)])
+            else:
+                self.code_page.show_lines([("×", "代码图片未能保存，请检查路径和权限。%s" % path)])
 
     def _open_script(self):
         tab = self._script_tab()
         if tab is None:
             return
-        path = self._script_path(tab)
-        with open(path, "w", encoding="utf-8") as stream:
-            stream.write(self.code_page.text())
-        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
-        self.code_page.show_lines([("…", "已用外部编辑器打开，改完保存后点「重新载入」")])
+        self.code_page.open_external(tab)
 
     def _reload_script(self):
         tab = self._script_tab()
         if tab is None:
             return
-        path = self._script_path(tab)
-        if os.path.exists(path):
-            with open(path, encoding="utf-8") as stream:
-                self.code_page.set_text(stream.read())
-            self.code_page.show_lines([("√", "已从外部文件载入，点「保存脚本」后才生效")])
-        else:
+        if not self.code_page.reload_external(tab):
             self.code_page.card_key = None
             self._refresh_code(tab)
 
@@ -924,7 +930,8 @@ class Workbench:
         self._busy = True
         self.pack_page.set_busy(True)
         database_only = bool(save_to and save_to.lower().endswith(".cdb"))
-        self.pack_page.show_results([("…", "正在写入卡片数据库……" if database_only else "正在导出并在测试沙盒里验证……")])
+        script_note = "数据库不含脚本和卡图" if database_only else script_status.pack_summary(pack.get("tabs", []))
+        self.pack_page.show_results([("·", script_note), ("…", "正在写入卡片数据库……" if database_only else "正在导出并在测试沙盒里验证……")])
 
         def verify_file(out):
             from ygopack.verify import verify
@@ -944,7 +951,7 @@ class Workbench:
                     finished(False, [], "导出时出错了", False)
                 return
             ok, lines, summary, verify_failed = value
-            self.pack_page.show_results(lines, summary, ok)
+            self.pack_page.show_results([("·", script_note), *lines], summary, ok)
             self._invalidate_index()             # 装进去以后 MDPro3 里的卡号变了，重新核查
             self.refresh()
             if finished:

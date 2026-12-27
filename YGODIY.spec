@@ -23,7 +23,7 @@ version_info = VSVersionInfo(
 )
 manifest = json.loads((root / "resources-manifest.json").read_text(encoding="utf-8"))
 datas = [(str(root / "resources" / name), str(Path(name).parent)) for name in manifest["files"]]
-for package in ("blocks", "diy_workbench", "effect_model", "sandbox", "ygopack"):
+for package in ("blocks", "desktop", "diy_workbench", "effect_model", "sandbox", "ygopack"):
     datas.extend(collect_data_files(package))
 datas.extend(collect_data_files("opencc"))
 datas.extend([(str(root / "LICENSE"), "."), (str(root / "THIRD_PARTY.md"), ".")])

@@ -176,16 +176,21 @@ class FCWidget(QWidget):
         self.save_hbox.addWidget(self.label2)
         self.save_hbox.addWidget(self.toggle_round)
 
-        self.fc_layout.addLayout(self.mode_hbox)
-        self.fc_layout.addLayout(self.back_hbox)
-        self.fc_layout.addLayout(self.center_hbox)
-        self.fc_layout.addLayout(self.border_hbox)
-        self.fc_layout.addLayout(self.text_hbox)
-        self.fc_layout.addLayout(self.title_icon_hbox)
-        self.fc_layout.addLayout(self.logo_hbox)
+        from editors.card_form import group
+        self.fc_layout.setContentsMargins(14, 14, 14, 14)
+        self.fc_layout.setSpacing(12)
+        box = group(self.fc_layout, "中心卡图案", "image")
+        box.addLayout(self.mode_hbox)
+        box.addLayout(self.back_hbox)
+        box.addLayout(self.center_hbox)
+        box.addLayout(self.border_hbox)
+        box = group(self.fc_layout, "标志与文字", "edit")
+        box.addLayout(self.text_hbox)
+        box.addLayout(self.title_icon_hbox)
+        box.addLayout(self.logo_hbox)
+        box = group(self.fc_layout, "导出", "export")
+        box.addLayout(self.save_hbox)
         self.fc_layout.addStretch(1)
-        self.fc_layout.addLayout(self.save_hbox)
-        self.fc_layout.setContentsMargins(0, 5, 0, 0)
         self.setLayout(self.fc_layout)
         pass
 
@@ -438,10 +443,9 @@ class FCWidget(QWidget):
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
         self.parent_app.fc_scene.render(painter, QRectF(image.rect()), self.parent_app.fc_scene.sceneRect())
         painter.end()
-        from print_export import save_image
-        save_image(image, file_name, "PNG" if self.output_format == 0 else "JPG")
-        pass
-        pass
+        from print_export import save_image, warn_save_failed
+        if not save_image(image, file_name, "PNG" if self.output_format == 0 else "JPG"):
+            warn_save_failed(self, file_name)
 
     def load_demo(self):
         self.back_selector.setCurrentIndex(self.config.demo_back)

@@ -3,6 +3,9 @@
 import copy
 
 from .scenario import Runner, ScenarioError, STABLE
+from .evidence import REASON_DISCARD
+
+MAX_REPLAY_EVENTS = 500
 
 
 def _choice(value, ref):
@@ -53,6 +56,8 @@ class IntentRunner(Runner):
         self.executed_intents, self.declined = [], set()
         self.initial_field = None
         self.last_request = None
+        self.replay = []
+        self.replay_truncated = False
 
     def take(self):
         action = super().take()
@@ -270,11 +275,26 @@ class IntentRunner(Runner):
                 "completed": completed, "actual": actual, "subject": subject, "passed": completed and len(self.failures) == before,
                 "errors": self.failures[before:]})
 
+    def note(self, message):
+        line = super().note(message)
+        if not line:
+            return
+        if len(self.replay) >= MAX_REPLAY_EVENTS:
+            self.replay_truncated = True
+            return
+        event = dict(kind=message["type"], text=line, lp=list(self.lp))
+        if message["type"] == "chaining":
+            event.update(effect=self.effect_number(message), code=message["code"])
+        if message["type"] == "move" and message["reason"] & REASON_DISCARD:
+            event["text"] = "丢弃　" + line
+        self.replay.append(event)
+
     def report(self):
         failed = any(c["completed"] and not c["passed"] for c in self.check_results)
         pending = [a for a in self.actions if "check" in a]
         return {"status": "失败" if failed else "执行受阻" if self.failures or pending else "通过",
             "checks": self.check_results, "errors": list(self.failures), "log": list(self.lines),
+            "replay": self.replay, "replay_truncated": self.replay_truncated,
             "current_question": self.last_request if self.failures or pending else None,
             "unreached_assertions": pending, "questions": self.questions,
             "executed_intents": self.executed_intents,

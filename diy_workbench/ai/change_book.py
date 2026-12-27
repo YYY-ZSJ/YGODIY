@@ -46,7 +46,7 @@ class ChangeBook(QObject):
 
     def begin(self, owner, answer, mode, auto, *, readonly=False, record=None):
         plan = ChangePlan(self.project, self.access, owner, answer, mode, auto, readonly=readonly)
-        parent = drafts.previous_plan(self, record, plan.origin)
+        parent = None if plan.focus else drafts.previous_plan(self, record, plan.origin)
         if parent is not None:
             conflicts = self.conflicts(parent)
             if conflicts:
@@ -144,6 +144,8 @@ class ChangeBook(QObject):
             raise ValueError("仅分析模式不能新增或修改候选。")
         old_cells, old_creations, old_cards = {key: dict(cell) for key, cell in plan.cells.items()}, list(plan.creations), dict(plan.cards)
         target = params.get("card_uid") or plan.target
+        if plan.focus and (target != plan.focus["uid"] or operation != "blocks"):
+            raise ValueError("本轮只能修改所选积木。")
         pending_docs = []
         if operation in ("fields", "blocks", "tests", "design_text", "card_data", "script"):
             if plan.creations and not params.get("card_uid"):

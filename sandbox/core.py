@@ -14,8 +14,9 @@ import zipfile
 
 def default_mdpro3():
     """本机 MDPro3 的安装目录（与导出卡包用同一套查找：环境变量、快捷方式、注册表、硬盘扫描）。"""
-    from ygopack.mdpro3 import find_mdpro3
-    path, _ = find_mdpro3()
+    from ygopack import mdpro3
+    selected = mdpro3.load_settings().get(mdpro3.SETTINGS_KEY)
+    path = selected if mdpro3.is_mdpro3_dir(selected) else mdpro3.target_game(selected)
     if not path:
         raise FileNotFoundError("没有找到 MDPro3；可以设环境变量 YGODIY_MDPRO3 指向它的安装目录")
     return path

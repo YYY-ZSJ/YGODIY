@@ -181,6 +181,11 @@ def check_diagnostics(app, window, directory):
 
 def run(directory, *, ignis=False):
     sys.path.insert(0, str(ROOT))
+    from PIL import Image
+    # 默认卡的图片也放入隔离目录，防止回归测试依赖联网补图。
+    artwork = directory / "离线卡库" / "卡图"
+    artwork.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (64, 64), "#487695").save(artwork / "89631139.png")
     import main
     main.prepare_runtime()
     app = main.QApplication([])
@@ -196,6 +201,11 @@ def run(directory, *, ignis=False):
             return
         check_tabs(window)
         check_storage(window, directory)
+        from scripts.check_exports import check_batch_images, check_close_failure, check_script_status, check_single_images
+        check_batch_images(window, directory)
+        check_single_images(window, directory)
+        check_script_status(window, directory)
+        check_close_failure(window)
         check_modes(window)
         check_shared_fields(window)
         check_diagnostics(app, window, directory)
@@ -204,8 +214,14 @@ def run(directory, *, ignis=False):
             print(log.read_text(encoding="utf-8-sig", errors="replace")[-1500:], file=sys.stderr)
         raise
     finally:
-        window.close()
-        app.quit()
+        if ignis:
+            # 助手测试未进入过主循环。走一次真实关闭，让 aboutToQuit 等待最后的文件写入。
+            app.aboutToQuit.connect(window.deleteLater)
+            main.QtCore.QTimer.singleShot(0, window.close)
+            assert app.exec_() == 0
+        else:
+            window.close()
+            app.quit()
 
 
 def main(*, ignis=False):
@@ -219,7 +235,7 @@ def main(*, ignis=False):
         subprocess.run([sys.executable, "-B", "-c",
                         "from scripts.check_editor import run, Path, os; "
                         f"run(Path(os.environ['YGODIY_APP_DIR']), ignis={ignis!r})"],
-                       cwd=ROOT, env=env, check=True, timeout=120)
+                       cwd=ROOT, env=env, check=True, timeout=240)
         for log in Path(root).glob("*.log"):
             content = log.read_text(encoding="utf-8-sig", errors="replace")
             if "Traceback" in content:
@@ -227,7 +243,7 @@ def main(*, ignis=False):
     if ignis:
         print("伊格尼斯 Qt、离线流式协议、沙盒、候选应用与撤销、跨卡恢复和重试检查通过。")
     else:
-        print("Qt 切卡、撤销、异常恢复、超框、读档、卡包图片导出、多模式与诊断退出检查通过。")
+        print("Qt 切卡、撤销、读档、同名图片、PNG/JPG 与出血、六种卡面保存与失败提示、脚本来源、保存失败拦截、多模式与诊断退出通过。")
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ BIN_COLUMNS = ("文件", "卡包", "卡数", "卸载时间")
 
 
 class InstalledPage(QWidget):
+    back_requested = pyqtSignal()
     refresh_requested = pyqtSignal()
     open_requested = pyqtSignal()
     import_requested = pyqtSignal(str)
@@ -21,7 +22,16 @@ class InstalledPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(10)
+        line = QHBoxLayout()
+        heading = QLabel("已安装的 MDPro3 卡包")
+        heading.setObjectName("formTitle")
+        line.addWidget(heading, 1)
+        back = QPushButton("返回卡包管理")
+        back.clicked.connect(self.back_requested.emit)
+        line.addWidget(back)
+        root.addLayout(line)
         self.target = QLabel()
         self.target.setWordWrap(True)
         root.addWidget(self.target)
@@ -33,6 +43,13 @@ class InstalledPage(QWidget):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().setDefaultSectionSize(38)
+        self.empty = QLabel("这个目录中还没有卡包。可返回卡包管理，选择「导出并安装到 MDPro3」。")
+        self.empty.setWordWrap(True)
+        self.empty.setObjectName("formHint")
+        root.addWidget(self.empty)
         root.addWidget(self.table, 1)
         actions = QHBoxLayout()
         self.status = QLabel()
@@ -51,7 +68,9 @@ class InstalledPage(QWidget):
         root.addWidget(self.number_issues)
         self.rows = []
         self.notice = ""
-        root.addWidget(QLabel("回收站"))
+        bin_title = QLabel("回收站")
+        bin_title.setObjectName("formTitle")
+        root.addWidget(bin_title)
         self.bin_table = QTableWidget(0, len(BIN_COLUMNS))
         self.bin_table.setHorizontalHeaderLabels(BIN_COLUMNS)
         self.bin_table.verticalHeader().setVisible(False)
@@ -73,6 +92,7 @@ class InstalledPage(QWidget):
 
     def show_packs(self, target, rows, issues=()):
         self.target.setText("扩展目录：%s" % (target or "没有找到 MDPro3"))
+        self.empty.setVisible(not rows)
         self.rows = rows
         self.table.setRowCount(len(rows))
         for index, row in enumerate(rows):

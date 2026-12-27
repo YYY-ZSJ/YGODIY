@@ -49,12 +49,15 @@ def mark_stale(evidence):
 
 
 def summary(sandbox, targets):
+    from ..script_status import describe
     result = {"cards": [], "requirements": [], "unverified_scenarios": [], "passed": 0, "total": 0}
     for uid in targets:
+        note = ""
         try:
-            _, _, doc = sandbox.document(uid)
+            plan, _, doc = sandbox.document(uid)
             name = (doc.get("data") or {}).get("name") or doc.get("title") or uid
             proof = sandbox.evidence(uid)
+            note = describe(doc, pending=plan.state == "pending" and plan.has_changes(uid))
         except ValueError as error:
             name = uid
             proof = dict(verified=False, passed=0, total=0, notice=str(error))
@@ -63,7 +66,7 @@ def summary(sandbox, targets):
             result[key] += proof[key]
         for key in ("requirements", "unverified_scenarios"):
             result[key].extend(dict(row, **identity) for row in proof.get(key, []))
-        result["cards"].append(dict(identity, **{key: proof[key] for key in
+        result["cards"].append(dict(identity, script_note=note, **{key: proof[key] for key in
                                ("passed", "total", "verified", "notice") if key in proof}))
     labels = [c["card_label"] for c in result["cards"]]
     duplicates = {name for name in labels if labels.count(name) > 1}

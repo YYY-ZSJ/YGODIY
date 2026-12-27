@@ -701,7 +701,9 @@ class RDWidget(QWidget):
                 'Image Files (*.jpg)')
         if file_name:
             self.save_dir = os.path.dirname(file_name)
-            self.save_image(file_name)
+            if not self.save_image(file_name):
+                from print_export import warn_save_failed
+                warn_save_failed(self, file_name)
 
     def save_image(self, file_name=''):
         if not file_name:
@@ -731,9 +733,11 @@ class RDWidget(QWidget):
         self.parent_app.rd_scene.render(painter, QRectF(image.rect()), self.parent_app.rd_scene.sceneRect())
         painter.end()
         from print_export import save_image
-        save_image(image, file_name, "PNG" if self.output_format == 0 else "JPG")
-        self.update_mix_param()
-        self.update_card_name()
+        try:
+            return save_image(image, file_name, "PNG" if self.output_format == 0 else "JPG")
+        finally:
+            self.update_mix_param()
+            self.update_card_name()
 
     def display_level_btn(self):
         for i, btn in enumerate(self.level_star_btn_list):

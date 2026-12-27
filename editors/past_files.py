@@ -2,7 +2,6 @@
 
 import base64
 import io
-import json
 import os
 
 from PIL import Image
@@ -102,14 +101,25 @@ def on_export_clicked(editor):
     file_name, _ = QFileDialog.getSaveFileName(editor, '导出数据', os.path.join(editor.save_dir, name),
         'Image Files (*.json)')
     if file_name:
-        with open(file_name, 'w', encoding='utf-8') as json_file:
-            free_text._inject_free_text_into_data(editor, data)
-            json.dump(data, json_file, ensure_ascii=False)
+        from .ocg_files import save_card_json
+        free_text._inject_free_text_into_data(editor, data)
+        save_card_json(editor, file_name, data)
 
 
 def save_image(editor, file_name=''):
     if not file_name:
-        return
+        return False
+    visible = editor.card_img_item.isVisible()
+    try:
+        from print_export import save_image
+        return save_image(_render_card(editor), file_name, "PNG" if editor.output_format == 0 else "JPG")
+    finally:
+        editor.card_img_item.setVisible(visible)
+        editor.update_mix_param()
+        editor.update_card_name()
+
+
+def _render_card(editor):
     if editor.mix_mode_flag and editor.shadow_flag:
         editor.shadow_effect = QGraphicsDropShadowEffect()
         editor.shadow_effect.setColor(editor.shadow_color)
@@ -144,9 +154,10 @@ def save_image(editor, file_name=''):
     painter.setRenderHint(QPainter.TextAntialiasing)
     painter.setRenderHint(QPainter.SmoothPixmapTransform)
     editor.card_img_item.setVisible(False)
-    editor.parent_app.past_scene.render(painter, QRectF(image.rect()), editor.parent_app.past_scene.sceneRect())
-    painter.end()
-    res_img = None
+    try:
+        editor.parent_app.past_scene.render(painter, QRectF(image.rect()), editor.parent_app.past_scene.sceneRect())
+    finally:
+        painter.end()
 
     if editor.HD_card_img:
         res_w, res_h = int(editor.card_rect.width()) * 2, int(editor.card_rect.height()) * 2
@@ -182,10 +193,4 @@ def save_image(editor, file_name=''):
 
     painter.drawPixmap(0, 0, image)
     painter.end()
-    res_img = combine
-
-    from print_export import save_image
-    save_image(res_img, file_name, "PNG" if editor.output_format == 0 else "JPG")
-    editor.card_img_item.setVisible(True)
-    editor.update_mix_param()
-    editor.update_card_name()
+    return combine

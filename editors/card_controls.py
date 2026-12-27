@@ -50,9 +50,9 @@ def name_and_language(editor, *, classic=False):
 
     card_type_hbox = QHBoxLayout()
     editor.card_type_label = QLabel('类型', editor)
-    editor.card_type_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
+    editor.card_type_label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
     editor.type_selector = QComboBox(editor)
-    editor.type_selector.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+    editor.type_selector.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
     editor.type_selector.addItems(cardinfo.CARD_TYPES)
     editor.type_selector.currentIndexChanged.connect(editor.switch_card_type)
 
@@ -65,15 +65,11 @@ def name_and_language(editor, *, classic=False):
 
     card_type_hbox.addWidget(editor.card_type_label)
     card_type_hbox.addWidget(editor.type_selector)
-    card_type_hbox.addWidget(editor.template_label)
-    card_type_hbox.addWidget(editor.template_selector)
-    editor.name_type_hbox.addLayout(card_name_hbox)
-    editor.name_type_hbox.addStretch(1)
+    editor.name_type_hbox.addLayout(card_name_hbox, 1)
+    editor.name_type_hbox.addSpacing(10)
     editor.name_type_hbox.addLayout(card_type_hbox)
-    editor.name_type_hbox.setStretch(0, 4)
-    editor.name_type_hbox.setStretch(2, 4)
 
-    editor.lan_tran_hbox = QHBoxLayout()
+    editor.lan_tran_hbox = QVBoxLayout()
 
     editor.tc_type = 0
     editor.lan_hbox = QHBoxLayout()
@@ -91,7 +87,7 @@ def name_and_language(editor, *, classic=False):
     editor.tc_type_selector.currentIndexChanged.connect(editor.update_tc_type)
     editor.tc_type_selector.setVisible(True)
     editor.lan_hbox.addWidget(editor.lan_label)
-    editor.lan_hbox.addWidget(editor.lan_selector)
+    editor.lan_hbox.addWidget(editor.lan_selector, 1)
     editor.lan_hbox.addWidget(editor.tc_type_selector)
 
     editor.translation_hbox = QHBoxLayout()
@@ -102,13 +98,10 @@ def name_and_language(editor, *, classic=False):
     editor.trans_selector.addItems(['YGOPro', '官方简中'])
     editor.trans_selector.currentIndexChanged.connect(editor.update_trans_type)
     editor.translation_hbox.addWidget(editor.trans_label)
-    editor.translation_hbox.addWidget(editor.trans_selector)
+    editor.translation_hbox.addWidget(editor.trans_selector, 1)
 
     editor.lan_tran_hbox.addLayout(editor.lan_hbox)
-    editor.lan_tran_hbox.addStretch(1)
     editor.lan_tran_hbox.addLayout(editor.translation_hbox)
-    editor.lan_tran_hbox.setStretch(0, 4)
-    editor.lan_tran_hbox.setStretch(2, 4)
 
 
 def name_color(editor):
@@ -120,7 +113,7 @@ def name_color(editor):
     editor.color_label.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
     editor.color_advanced_label = QLabel('高级')
     editor.color_advanced_label.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-    editor.color_advanced_btn = ToggleButton(check=False, on_color=QColor(0, 0, 0), height=20, width=42)
+    editor.color_advanced_btn = ToggleButton(check=False, height=20, width=42)
     editor.color_advanced_btn.toggled.connect(editor.change_color_mode)
 
     editor.color_label_hbox.addWidget(editor.color_label)
@@ -329,11 +322,11 @@ def pendulum_and_stats(editor, *, classic=False):
     editor.LB_ratio_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
     editor.LB_ratio_selector = QComboBox()
     editor.LB_ratio_selector.addItems(['正方形', '灵摆矩形'])
-    editor.LB_ratio_selector.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+    editor.LB_ratio_selector.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
     editor.LB_ratio_selector.currentIndexChanged.connect(editor.LB_ratio_changed)
     editor.LB_Zack_label = QLabel('扎克灵摆', editor)
     editor.LB_Zack_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-    editor.LB_Zack_toggle = ToggleButton(check=False, on_color=QColor(0, 0, 0), height=20, width=42)
+    editor.LB_Zack_toggle = ToggleButton(check=False, height=20, width=42)
     editor.LB_Zack_toggle.toggled.connect(editor.LB_Zack_clicked)
 
     editor.LB_level_hbox.addWidget(editor.LB_level_label)
@@ -344,10 +337,10 @@ def pendulum_and_stats(editor, *, classic=False):
     editor.LB_ratio_hbox.addWidget(editor.LB_Zack_toggle)
 
     editor.LB_info_hbox.addLayout(editor.LB_level_hbox)
-    editor.LB_info_hbox.addStretch(1)
+    editor.LB_info_hbox.addSpacing(8)
     editor.LB_info_hbox.addLayout(editor.LB_ratio_hbox)
-    editor.LB_info_hbox.setStretch(0, 4)
-    editor.LB_info_hbox.setStretch(2, 4)
+    editor.LB_info_hbox.setStretch(0, 1)
+    editor.LB_info_hbox.setStretch(2, 2)
 
     editor.LB_text_edit = CustomTextEdit()
     editor.LB_text_edit.setPlaceholderText('灵摆效果')
@@ -385,7 +378,7 @@ def pendulum_and_stats(editor, *, classic=False):
     editor.ATK_DEF_ctrl_hbox = QHBoxLayout()
     editor.ATK_DEF_type_label = QLabel('中文攻守')
     editor.ATK_DEF_type_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-    editor.ATK_DEF_type_toggle = ToggleButton(check=False, on_color=QColor(0, 0, 0), height=20, width=42)
+    editor.ATK_DEF_type_toggle = ToggleButton(check=False, height=20, width=42)
     editor.ATK_DEF_type_toggle.toggled.connect(editor.on_toggle_ATK_DEF)
     editor.ATK_DEF_ctrl_hbox.addWidget(editor.ATK_DEF_type_label)
     editor.ATK_DEF_ctrl_hbox.addWidget(editor.ATK_DEF_type_toggle)
@@ -416,7 +409,7 @@ def effect_text(editor, *, classic=False):
     editor.text_size_label = QLabel('0')
     editor.text_size_label.setFixedWidth(metric.width('-15'))
     editor.text_size_label.setAlignment(Qt.AlignCenter)
-    editor.text_adjust_btn = ToggleButton(check=False, on_color=QColor(0, 0, 0), height=20, width=42)
+    editor.text_adjust_btn = ToggleButton(check=False, height=20, width=42)
     editor.text_adjust_btn.toggled.connect(editor.text_sizeable_toggle)
 
     editor.text_size_slider = QSlider(Qt.Horizontal, editor)
@@ -437,7 +430,7 @@ def effect_text(editor, *, classic=False):
     editor.text_weightnum_label = QLabel('0')
     editor.text_weightnum_label.setFixedWidth(metric.width('-15'))
     editor.text_weightnum_label.setAlignment(Qt.AlignCenter)
-    editor.text_weight_adjust_btn = ToggleButton(check=False, on_color=QColor(0, 0, 0), height=20, width=42)
+    editor.text_weight_adjust_btn = ToggleButton(check=False, height=20, width=42)
     editor.text_weight_adjust_btn.toggled.connect(editor.text_weight_switch)
     editor.text_weight_slider = QSlider(Qt.Horizontal, editor)
     editor.text_weight_slider.setStyle(HollowHandleStyle())
@@ -498,7 +491,7 @@ def numbers_and_print(editor, *, classic=False):
     editor.card_pass_edit.setValidator(validator)
     editor.card_pass_edit.textChanged.connect(editor.update_card_pass)
     editor.card_pass_edit.returnPressed.connect(editor.on_pass_btn_clicked)
-    editor.card_pass_btn = RoundedButton(text='检索', width=60, height=25)
+    editor.card_pass_btn = QPushButton('检索')
     editor.card_pass_btn.clicked.connect(editor.on_pass_btn_clicked)
     card_pass_hbox.addWidget(editor.card_pass_label)
     card_pass_hbox.addWidget(editor.card_pass_edit)
@@ -509,18 +502,15 @@ def numbers_and_print(editor, *, classic=False):
     editor.card_pack_edit = CustomLineEdit()
     editor.card_pack_edit.setMaxLength(20)
     editor.card_pack_edit.textChanged.connect(editor.update_card_pack)
-    editor.random_btn = RoundedButton(text='随机一卡', width=80, height=25)
+    editor.random_btn = QPushButton('随机实卡')
     editor.random_btn.clicked.connect(editor.random_card)
     card_pack_hbox.addWidget(editor.card_pack_label)
     card_pack_hbox.addWidget(editor.card_pack_edit)
-    card_pack_hbox.addWidget(editor.random_btn)
     editor.card_info_hbox.addLayout(card_pass_hbox)
-    editor.card_info_hbox.addStretch(1)
+    editor.card_info_hbox.addSpacing(10)
     editor.card_info_hbox.addLayout(card_pack_hbox)
     editor.card_info_hbox.setStretch(0, 4)
     editor.card_info_hbox.setStretch(2, 4)
-
-    editor.hcrw_hbox = QHBoxLayout()
 
     editor.holo_copyright_hbox = QHBoxLayout()
 
@@ -578,24 +568,21 @@ def numbers_and_print(editor, *, classic=False):
     editor.rare_water_hbox.addLayout(editor.rare_hbox)
     editor.rare_water_hbox.addLayout(editor.water_hbox)
 
-    editor.hcrw_hbox.addLayout(editor.holo_copyright_hbox)
-    editor.hcrw_hbox.addStretch(1)
-    editor.hcrw_hbox.addLayout(editor.rare_water_hbox)
-    editor.hcrw_hbox.setStretch(0, 4)
-    editor.hcrw_hbox.setStretch(2, 4)
+    for name in ("holo", "copyright", "rare", "water"):
+        getattr(editor, name + "_label").setFixedWidth(36)
+        getattr(editor, name + "_hbox").setStretch(1, 1)
 
 
 def source_and_visibility(editor):
-    editor.source_load_hbox = QHBoxLayout()
     editor.local_image_folder = ''
     editor.source_hbox = QHBoxLayout()
     editor.source_label = QLabel('本地卡图')
     editor.source_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-    editor.source_toggle = ToggleButton(height=20, width=42, on_color=QColor(0, 0, 0), check=False)
+    editor.source_toggle = ToggleButton(height=20, width=42, check=False)
     editor.source_toggle.toggled.connect(editor.on_toggle_source)
     editor.source_toggle.setToolTip('开启后,检索卡片时会使用本地图片作为卡图。图片须使用卡密作为文件名')
     editor.source_btn = QPushButton('来源文件夹', editor)
-    editor.source_btn.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+    editor.source_btn.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
     editor.source_btn.clicked.connect(editor.on_local_clicked)
     editor.source_btn.setEnabled(False)
     editor.source_helper = HelpButton()
@@ -613,14 +600,8 @@ def source_and_visibility(editor):
     editor.load_hbox.addWidget(editor.export_setting_btn)
     editor.load_hbox.addWidget(editor.import_setting_btn)
 
-    editor.source_load_hbox.addLayout(editor.source_hbox)
-    editor.source_load_hbox.addStretch(1)
-    editor.source_load_hbox.addLayout(editor.load_hbox)
-    editor.source_load_hbox.setStretch(0, 4)
-    editor.source_load_hbox.setStretch(2, 4)
-
     editor.toggle_hbox = QHBoxLayout()
-    editor.label1 = QLabel('卡密')
+    editor.label1 = QLabel('卡号')
     editor.toggle_pass = ToggleButton(height=20, width=42)
     editor.toggle_pass.toggled.connect(editor.on_toggle_pass)
     editor.label2 = QLabel('卡包')
@@ -667,29 +648,6 @@ def output_and_layout(editor, *, classic=False):
     editor.save_hbox.addWidget(editor.batch_btn)
     editor.save_hbox.addWidget(editor.setting_btn)
 
-    layout = editor.past_layout if classic else editor.otcg_layout
-    layout.addLayout(editor.name_type_hbox)
-    layout.addLayout(editor.lan_tran_hbox)
-    layout.addLayout(editor.color_vbox)
-    layout.addLayout(editor.upload_btn_hbox)
-    layout.addLayout(editor.detail_info_hbox)
-    layout.addLayout(editor.monster_info_hbox)
-    layout.addLayout(editor.attribute_hbox)
-    layout.addLayout(editor.level_box)
-    layout.addLayout(editor.rank_box)
-    layout.addLayout(editor.ATK_DEF_hbox)
-    layout.addLayout(editor.LB_info_hbox)
-    layout.addWidget(editor.LB_text_edit)
-    # 效果文本框正上方的特殊符号快捷按钮（「」 ①…⑤ ●）
+    from .card_form import arrange
     editor._symbol_bar, editor._symbol_watcher = make_symbol_bar(editor, editor.text_input, (editor.LB_text_edit,))
-    layout.addWidget(editor._symbol_bar)
-    layout.addWidget(editor.text_input)
-    layout.addLayout(editor.text_ctrl_hbox)
-    layout.addLayout(editor.card_info_hbox)
-    layout.addLayout(editor.align_box)
-    layout.addLayout(editor.hcrw_hbox)
-    layout.addLayout(editor.source_load_hbox)
-    layout.addLayout(editor.toggle_hbox)
-    layout.addLayout(editor.save_hbox)
-    layout.setContentsMargins(0, 5, 0, 0)
-    editor.setLayout(layout)
+    arrange(editor, classic)

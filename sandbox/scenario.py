@@ -517,6 +517,10 @@ class Runner:
             "move": lambda: "%s：%s → %s" % (n(m["code"]) if m["code"] else "?", self.where(m["from"]), self.where(m["to"])),
             "chaining": lambda: "连锁%d：%s 发动" % (m["chain"], n(m["code"])),
             "chain_solving": lambda: "连锁%d 处理" % m["chain"],
+            "chain_solved": lambda: "连锁%d 处理完毕" % m["chain"],
+            "become_target": lambda: "取对象 " + "、".join(self.where(c) + " " + str(c["sequence"] + 1) for c in m["targets"]),
+            "pay_lpcost": lambda: "玩家%d 支付 %d 基本分" % (m["player"], m["value"]),
+            "lpupdate": lambda: "玩家%d 基本分变为 %d" % (m["player"], m["value"]),
             "chain_negated": lambda: "连锁%d 的发动被无效" % m["chain"],
             "chain_disabled": lambda: "连锁%d 的效果被无效" % m["chain"],
             "summoning": lambda: "%s 召唤" % n(m["code"]),
@@ -530,7 +534,9 @@ class Runner:
             "win": lambda: "玩家%d 胜利" % m["player"],
         }.get(t)
         if text:
-            self.say(text())
+            line = text()
+            self.say(line)
+            return line
 
 
 def run_file(core, path, overrides=None, verbose=False):

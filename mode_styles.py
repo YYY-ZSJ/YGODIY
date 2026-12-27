@@ -187,8 +187,9 @@ def _mode_style_switch(app, index):
     old_key = _active_style_key(app) if getattr(app, "_style_mode_key", None) else None
     new_key = _mode_style_key_of(app, index)
     manager = getattr(app, "card_tab_manager", None)
-    if manager is not None and old_key and new_key and old_key != new_key:
-        # 按旧模式保存一次，把它的显示设置写进 _mode_styles
+    entering_workbench = index == getattr(app, "_workbench_mode_index", None)
+    if manager is not None and old_key and new_key and (old_key != new_key or entering_workbench):
+        # 卡面与工作台共用 OCG 样式，进入工作台前也要同步刚改的卡名、卡号和类型。
         _safe_call(getattr(manager, "_save_current_snapshot", None), full=False)
     result = app._switch_mode_manga(index)
     bar = getattr(app, "_rd_language_bar", None)

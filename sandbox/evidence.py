@@ -7,6 +7,7 @@ from .effect_requirements import analyze
 
 REASON_DESTROY = 0x1
 REASON_EFFECT = 0x40
+REASON_DISCARD = 0x4000
 AVAILABILITY = {"same_name_only", "count_exceeded", "condition_unmet", "no_target", "insufficient_cost"}
 AMOUNTS = {"draw", "pay_lpcost", "recover", "damage"}
 
@@ -43,16 +44,43 @@ def _resolutions(runner, code, number):
 def _amount(item, criteria, checks, events, actor):
     kind = item["kind"]
     player = actor ^ item["player"]
-    expected = [c["value"] for c in criteria if c["kind"] == kind and c["player"] == item["player"]]
-    observed = [len(m["codes"]) if kind == "draw" else m["value"] for m in events
-                if m["type"] == kind and m["player"] == player]
+    group = [c for c in criteria if c["kind"] == kind and c["player"] == item["player"]]
+    expected = [c["value"] for c in group]
+    positions = [i for i, m in enumerate(events) if m["type"] == kind and m["player"] == player]
+    observed = [len(events[i]["codes"]) if kind == "draw" else events[i]["value"] for i in positions]
     asserted = any(c.get("player", 0) == player and
                    (c["check"] == "drawn" and c["eq"] == sum(expected) if kind == "draw" else c["check"] == "lp")
                    for c in checks)
-    return asserted and observed == expected, sum(observed)
+    met = asserted and observed == expected
+    return met, sum(observed), [positions[group.index(item)]] if met else []
+
+
+def _discard(item, criteria, checks, events, actor):
+    """只认本次效果造成的手卡丢弃。代价和普通送墓也会改变区域数量。"""
+    player = actor ^ item["player"]
+    reason = REASON_EFFECT | REASON_DISCARD
+    moves = [i for i, m in enumerate(events)
+             if m["type"] == "move" and m["reason"] & reason == reason
+             and m["from"]["location"] == LOC["hand"] and m["from"]["controller"] == player]
+    group = [c for c in criteria if c["kind"] == "discard" and c["player"] == item["player"]]
+    total = sum(c["value"] for c in group)
+    zones = {c["in"] for c in checks if c["check"] == "count" and c.get("player", 0) == player
+             and "card" not in c and "seq" not in c}
+    met = (len(moves) == total > 0 and {"hand", "grave"} <= zones and item["value"] > 0
+           and all(events[i]["to"]["location"] == LOC["grave"] for i in moves))
+    offset = sum(c["value"] for c in group[:group.index(item)])
+    return met, len(moves), moves[offset:offset + item["value"]] if met else []
 
 
 def _moved(item, checks, events, targets):
+    if "origin" in item:
+        from collections import Counter
+        moves = Counter((m["code"], m["to"]["controller"]) for m in events if m["type"] == "move"
+                        and m["from"]["location"] == LOC[item["origin"]] and m["to"]["location"] == LOC[item["zone"]])
+        return sum(moves.values()) == item["value"] > 0 and all(
+            any(c["check"] == "count" and c.get("card") == code and c.get("player", 0) == player
+                and c["in"] == item["zone"] and c["eq"] >= count for c in checks)
+            for (code, player), count in moves.items())
     for m in events:
         if m["type"] != "move":
             continue
@@ -154,14 +182,25 @@ def _targeted(spec, resolution):
 def _facts(spec, checks, runner, resolution):
     index, entry, events = resolution
     targets = {_slot(t) for m in events if m["type"] == "become_target" for t in m["targets"]}
+    positions = {}
     for item in spec["criteria"]:
         kind = item["kind"]
-        if kind in AMOUNTS:
-            met, observed = _amount(item, spec["criteria"], checks, events, entry["controller"])
-            yield dict(item, met=met, observed=observed)
+        if kind in AMOUNTS or kind == "discard":
+            measure = _discard if kind == "discard" else _amount
+            met, observed, indices = measure(item, spec["criteria"], checks, events, entry["controller"])
+            step = item.get("step")
+            fact = dict(item, observed=observed, event_index=indices[0] if indices else None)
+            if met and step is not None:
+                if step and item["relation"] == "之后" and (step - 1 not in positions or indices[0] <= positions[step - 1]):
+                    met = False
+                    fact["reason"] = "未证实此动作在前一步之后完成"
+                positions[step] = max(indices[-1], positions.get(step, -1))
+            yield dict(fact, met=met)
             continue
         if kind in ("self_attack", "self_grave"):
             met = _trigger(item, runner, index, entry)
+        elif kind == "non_target":
+            met = not targets
         elif kind in ("chain_negated", "chain_disabled", "attack_disabled"):
             met = (any(m["type"] == kind for m in events) and
                    any(c["check"] == "event" and c["name"] == kind and c["eq"] > 0 for c in checks))
@@ -173,7 +212,10 @@ def _facts(spec, checks, runner, resolution):
             met = _subject_change(item, checks, runner, entry, events, targets)
         else:
             met = False
-        yield dict(item, met=met)
+        if met and item.get("step") and item["relation"] == "之后":
+            yield dict(item, met=False, reason="动作已发生，先后顺序需人工核对")
+        else:
+            yield dict(item, met=met)
 
 
 def _boundary(runner, scene, checks, code, spec):

@@ -176,15 +176,21 @@ def _rd_ocg_attack_row(widgets):
 
 
 def _rd_ocg_guard_row(widgets):
-    """防伪 [ ] 版权 [ ] (间隔) 罕贵 [ ] 水印 [ ]，四组标签/下拉各占 1:1。"""
-    from PyQt5.QtWidgets import QComboBox, QLabel
+    """防伪、版权和罕贵、水印各排一行，给选项文字留出空间。"""
+    from PyQt5.QtWidgets import QComboBox, QLabel, QVBoxLayout
 
     labels = [w for w in widgets if isinstance(w, QLabel)]
     combos = [w for w in widgets if isinstance(w, QComboBox)]
     if len(labels) != 4 or len(combos) != 4:
         return None
-    pairs = [_rd_ocg_pair(labels[i], combos[i]) for i in range(4)]
-    return _rd_ocg_halves(pairs[:2], pairs[2:])
+    box = QVBoxLayout()
+    for start in (0, 2):
+        row = _rd_ocg_hbox()
+        for i in (start, start + 1):
+            row.addWidget(labels[i])
+            row.addWidget(combos[i], 1)
+        box.addLayout(row)
+    return box
 
 
 def _rd_ocg_value_label(rd_widget, slider):

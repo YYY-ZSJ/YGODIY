@@ -15,7 +15,6 @@ from PyQt5.QtWidgets import (
     QGraphicsDropShadowEffect,
     QMessageBox,
     QToolTip,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -71,7 +70,6 @@ class OTCGWidget(QWidget):
         self.cdb_original = None
         self._rd_image_generation = 0
         self._base_image_cache = {}
-        self.otcg_layout = QVBoxLayout()
         card_controls.name_and_language(self)
         card_controls.name_color(self)
         ocg_controls.artwork(self)
@@ -857,8 +855,7 @@ class OTCGWidget(QWidget):
         file_name, _ = QFileDialog.getSaveFileName(self, '导出数据', os.path.join(self.save_dir, name),
             'Image Files (*.json)')
         if file_name:
-            with open(file_name, 'w', encoding='utf-8') as json_file:
-                json.dump(data, json_file, ensure_ascii=False)
+            ocg_files.save_card_json(self, file_name, data)
 
     def on_import_clicked(self):
         with self.changes.edit(undo=True, image=True):
@@ -868,8 +865,15 @@ class OTCGWidget(QWidget):
             if not file_name:
                 watermark._schedule_secret_watermark_recheck(self)  # 没选文件也重查一次秘密水印（与载入后一致）
                 return
-            with open(file_name, 'r', encoding='utf-8') as json_file:
-                data = json.load(json_file)
+            try:
+                with open(file_name, 'r', encoding='utf-8') as json_file:
+                    data = json.load(json_file)
+                if not isinstance(data, dict):
+                    raise ValueError("卡片数据格式不正确")
+            except (ValueError, OSError) as error:
+                _tab_log(f"读取卡片数据失败 {file_name}：{error}")
+                QMessageBox.warning(self, "导入数据失败", f"{file_name}\n{error}")
+                return
             self.apply_card_data(data)
 
     def apply_card_data(self, data, card_image=None):
@@ -928,6 +932,12 @@ class OTCGWidget(QWidget):
         ocg_files.reset_overframe_image(self, data)
 
     def on_save_image(self):
+        if getattr(self.card_img, "_card_tab_placeholder", False):
+            answer = QMessageBox.question(
+                self, "原画未加载", "当前卡片的原画未能加载。仍要导出缺少原画的卡面吗？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                return
         if self.output_name == 0:
             card_name = clean_filename(self.card_name_edit.text())
         else:
@@ -941,10 +951,12 @@ class OTCGWidget(QWidget):
                 'Image Files (*.jpg)')
         if file_name:
             self.save_dir = os.path.dirname(file_name)
-            self.save_image(file_name)
+            if not self.save_image(file_name):
+                from print_export import warn_save_failed
+                warn_save_failed(self, file_name)
 
     def save_image(self, file_name=''):
-        ocg_files.save_image(self, file_name)
+        return ocg_files.save_image(self, file_name)
 
     def on_batch_clicked(self):
         manager = getattr(self.parent_app, "card_tab_manager", None)

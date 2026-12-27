@@ -171,7 +171,9 @@ class Operations:
         )
 
     def tools(self, *, readonly=False):
-        return [entry.tool() for entry in self.entries.values() if not readonly or entry.risk == "read"]
+        from .focus import tools_for
+        entries = [entry.tool() for entry in self.entries.values() if not readonly or entry.risk == "read"]
+        return tools_for(entries, getattr(self.changes.current, "focus", None))
 
     def execute(self, name, raw):
         operation = self.entries.get(name)
@@ -184,6 +186,12 @@ class Operations:
             return {"ok": False, "error": "没有当前请求快照，不能修改项目。"}
         if card_context.active_mode(self.app)["id"] not in operation.modes:
             return {"ok": False, "error": "当前模式不支持这项操作。"}
+        if plan and plan.focus:
+            from .focus import verify
+            try:
+                verify(plan.focus, name, _arguments(raw, operation.parameters))
+            except (KeyError, TypeError, ValueError) as exc:
+                return {"ok": False, "error": str(exc), "error_code": "outside_focus"}
         return validated_call(operation, raw)
 
     def _manager(self):

@@ -27,9 +27,14 @@ def _score(row, query):
     term = query.casefold()
     if term in (row["id"], summary["name"].casefold()):
         return 10
+    nodes = {n["block"] for n in walk(row["model"]["effects"])}
+    if any(w in term for w in ("不取对象", "非取对象")) and "take_target" in nodes:
+        return 0
+    if "支付" in term and ("基本分" in term or "lp" in term):
+        return 5 if nodes.intersection({"pay_lp", "half_lp"}) else 0
     if not term or term in " ".join((summary["name"], summary["tags"], summary["text"])).casefold():
         return 5
-    if any(n["block"] == term for n in walk(row["model"]["effects"])):
+    if term in nodes:
         return 4
     return sum(1 for tag in row["tags"].split() if tag.casefold() in term)
 

@@ -2,16 +2,28 @@
 
 import base64
 import io
+import json
 
 from PIL import Image
 from PyQt5.QtCore import QRectF, QSize, Qt
 from PyQt5.QtGui import QPainter, QPixmap
-from PyQt5.QtWidgets import QGraphicsDropShadowEffect
+from PyQt5.QtWidgets import QGraphicsDropShadowEffect, QMessageBox
 
 import free_text
 import manga
 import overframe
+from atomic_file import atomic_output
+from common import _tab_log
 from utils import apply_fade_to_alpha, crop_square_image, pillow_img_to_pixmap
+
+
+def save_card_json(editor, path, data):
+    try:
+        with atomic_output(path) as temp, open(temp, "w", encoding="utf-8") as output:
+            json.dump(data, output, ensure_ascii=False)
+    except (OSError, ValueError, TypeError) as error:
+        _tab_log(f"导出卡片数据失败 {path}：{error}")
+        QMessageBox.warning(editor, "导出数据失败", f"{path}\n{error}")
 
 
 def export_card_data(editor, *, include_images=True):
@@ -156,88 +168,69 @@ def reset_overframe_image(editor, data):
 
 
 def save_image(editor, file_name=''):
-    if manga._manga_save_image(editor, file_name):  # 漫画卡模式导出漫画卡
-        return
     if not file_name:
-        return
-    if editor.mix_mode_flag and editor.shadow_flag:
-        for i in range(editor.config.NAME_LIST_LEN):
-            editor.new_shadow_list[i] = QGraphicsDropShadowEffect()
-            editor.new_shadow_list[i].setColor(editor.shadow_color)
-            if editor.HD_card_img:
-                editor.new_shadow_list[i].setBlurRadius(editor.shadow_blur_size * 2)
-                editor.new_shadow_list[i].setXOffset(editor.shadow_x_offset * 2)
-                editor.new_shadow_list[i].setYOffset(editor.shadow_y_offset * 2)
-            else:
-                editor.new_shadow_list[i].setBlurRadius(editor.shadow_blur_size)
-                editor.new_shadow_list[i].setXOffset(editor.shadow_x_offset)
-                editor.new_shadow_list[i].setYOffset(editor.shadow_y_offset)
+        return False
+    saved = manga._manga_save_image(editor, file_name)
+    if saved is not None:
+        return saved
+    visible = editor.card_img_item.isVisible()
+    try:
+        from print_export import save_image
+        return save_image(_render_card(editor), file_name, "PNG" if editor.output_format == 0 else "JPG")
+    finally:
+        editor.card_img_item.setVisible(visible)
+        editor.update_mix_param()
         editor.update_card_name()
 
-    original_size = QSize(int(editor.card_rect.width()), int(editor.card_rect.height()))
-    res_size = original_size * 2 if editor.HD_card_img else original_size
-    image = QPixmap(res_size)
+
+def _render_card(editor):
+    scale = 2 if editor.HD_card_img else 1
+    if editor.mix_mode_flag and editor.shadow_flag:
+        for i in range(editor.config.NAME_LIST_LEN):
+            shadow = editor.new_shadow_list[i] = QGraphicsDropShadowEffect()
+            shadow.setColor(editor.shadow_color)
+            shadow.setBlurRadius(editor.shadow_blur_size * scale)
+            shadow.setXOffset(editor.shadow_x_offset * scale)
+            shadow.setYOffset(editor.shadow_y_offset * scale)
+        editor.update_card_name()
+
+    size = QSize(int(editor.card_rect.width()), int(editor.card_rect.height())) * scale
+    image = QPixmap(size)
     image.fill(Qt.transparent)
     painter = QPainter(image)
-    painter.setRenderHint(QPainter.Antialiasing)
-    painter.setRenderHint(QPainter.TextAntialiasing)
-    painter.setRenderHint(QPainter.SmoothPixmapTransform)
-    editor.card_img_item.setVisible(False)
-    editor.parent_app.scene.render(painter, QRectF(image.rect()), editor.parent_app.scene.sceneRect())
-    painter.end()
-    res_img = None
+    try:
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.TextAntialiasing)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        editor.card_img_item.setVisible(False)
+        scene = editor.parent_app.scene
+        scene.render(painter, QRectF(image.rect()), scene.sceneRect())
+    finally:
+        painter.end()
 
-    if editor.current_template == 0 or editor.info_selector_left.currentText() in ('巨神兵', '天空龙', '翼神龙'):
-        card_x = editor.config.ocard_x
-        card_y = editor.config.ocard_y
-        card_img_size = editor.ocard_img_size
-    else:
-        card_x = editor.config.card_x
-        card_y = editor.config.card_y
-        card_img_size = editor.card_img_size
-    if editor.HD_card_img:
-        combine = QPixmap(QSize(int(editor.card_rect.width()) * 2, int(editor.card_rect.height()) * 2))
-        combine.fill(Qt.transparent)
-        painter = QPainter(combine)
-        if editor.card_type == '怪兽卡' and editor.detail_extra1 == '灵摆':
-            card_img = None
-            if editor.LB_ratio == 0:
-                card_img = apply_fade_to_alpha(crop_square_image(editor.card_img), fade_ratio=0.02)
-                card_img = card_img.resize((editor.LB_img_size.width() * 2, editor.LB_img_size.width() * 2), Image.Resampling.LANCZOS)
-            else:
-                card_img = editor.card_img.resize((editor.LB_img_size.width() * 2, editor.LB_img_size.height() * 2), Image.Resampling.LANCZOS)
-            card_img = pillow_img_to_pixmap(card_img)
-            painter.drawPixmap(editor.config.LB_x * 2, editor.config.LB_y * 2, card_img)
-        else:
-            card_img = editor.card_img.resize((card_img_size.width() * 2, card_img_size.height() * 2), Image.Resampling.LANCZOS)
-            card_img = pillow_img_to_pixmap(card_img)
-            painter.drawPixmap(card_x * 2, card_y * 2, card_img)
+    x, y, art = _export_art(editor, scale)
+    combined = QPixmap(size)
+    combined.fill(Qt.transparent)
+    painter = QPainter(combined)
+    try:
+        painter.drawPixmap(x, y, art)
         painter.drawPixmap(0, 0, image)
+    finally:
         painter.end()
-        res_img = combine
+    return combined
+
+
+def _export_art(editor, scale):
+    config = editor.config
+    source = editor.card_img
+    if editor.card_type == "怪兽卡" and editor.detail_extra1 == "灵摆":
+        x, y, size = config.LB_x, config.LB_y, editor.LB_img_size
+        if editor.LB_ratio == 0:
+            source = apply_fade_to_alpha(crop_square_image(source), fade_ratio=0.02)
+            size = QSize(size.width(), size.width())
+    elif editor.current_template == 0 or editor.info_selector_left.currentText() in ("巨神兵", "天空龙", "翼神龙"):
+        x, y, size = config.ocard_x, config.ocard_y, editor.ocard_img_size
     else:
-        combine = QPixmap(QSize(int(editor.card_rect.width()), int(editor.card_rect.height())))
-        combine.fill(Qt.transparent)
-        painter = QPainter(combine)
-        if editor.card_type == '怪兽卡' and editor.detail_extra1 == '灵摆':
-            card_img = None
-            if editor.LB_ratio == 0:
-                card_img = apply_fade_to_alpha(crop_square_image(editor.card_img), fade_ratio=0.02)
-                card_img = card_img.resize((editor.LB_img_size.width(), editor.LB_img_size.width()), Image.Resampling.LANCZOS)
-            else:
-                card_img = editor.card_img.resize((editor.LB_img_size.width(), editor.LB_img_size.height()), Image.Resampling.LANCZOS)
-            card_img = pillow_img_to_pixmap(card_img)
-            painter.drawPixmap(editor.config.LB_x, editor.config.LB_y, card_img)
-        else:
-            card_img = editor.card_img.resize((card_img_size.width(), card_img_size.height()), Image.Resampling.LANCZOS)
-            card_img = pillow_img_to_pixmap(card_img)
-            painter.drawPixmap(card_x, card_y, card_img)
-        painter.drawPixmap(0, 0, image)
-        painter.end()
-        res_img = combine
-        pass
-    from print_export import save_image
-    save_image(res_img, file_name, "PNG" if editor.output_format == 0 else "JPG")
-    editor.card_img_item.setVisible(True)
-    editor.update_mix_param()
-    editor.update_card_name()
+        x, y, size = config.card_x, config.card_y, editor.card_img_size
+    art = source.resize((size.width() * scale, size.height() * scale), Image.Resampling.LANCZOS)
+    return x * scale, y * scale, pillow_img_to_pixmap(art)

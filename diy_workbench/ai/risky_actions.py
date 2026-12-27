@@ -72,7 +72,9 @@ class RiskyActions:
         return rows
 
     def _export_request(self, kind, title, pack_id, lines):
+        from ..script_status import pack_summary
         pack = self._live(self.project.pack(pack_id))
+        lines.append(pack_summary(pack["tabs"]))
         members = {tab.get("_card_uid") for tab in pack["tabs"]}
         for plan in self.operations.changes.plans.values():
             if plan.state == "pending" and (any(plan.has_changes(uid) for uid in members) or

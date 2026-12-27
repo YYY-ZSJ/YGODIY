@@ -45,6 +45,7 @@ from PyQt5.QtWidgets import (
 )
 
 import app_preferences
+from desktop.palettes import theme_for
 import applog
 
 if TYPE_CHECKING:
@@ -115,6 +116,7 @@ class SymbolBar(QWidget):
     def __init__(self, parent, effect, extra_targets):
         super().__init__(parent)
         from PyQt5.QtWidgets import QGridLayout
+        self.setObjectName("symbols")
         self.watcher = SymbolBarWatcher(self, effect, [effect] + [w for w in extra_targets if w is not None])
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -213,7 +215,7 @@ from runtime_paths import rpath
 class ToggleButton(QWidget):
     toggled = pyqtSignal(bool)
 
-    def __init__(self, parent=None, check=True, on_color=QColor(0, 150, 0), off_color=QColor(150, 150, 150),
+    def __init__(self, parent=None, check=True, on_color=None, off_color=QColor('#9aabbd'),
         disable_color=QColor(200, 200, 200), width=50, height=25):
         super().__init__(parent)
         self.setFixedSize(width, height)
@@ -250,7 +252,7 @@ class ToggleButton(QWidget):
         if not self.isEnabled():
             bg_color = self.disable_color
         else:
-            bg_color = self.on_color if self.is_checked else self.off_color
+            bg_color = (self.on_color or QColor(theme_for(self).primary)) if self.is_checked else self.off_color
 
         painter.setBrush(QBrush(bg_color))
         painter.setPen(Qt.NoPen)
@@ -284,13 +286,15 @@ class AttributeButton(QPushButton):
 
         self.setFixedSize(width, height)
 
-        self.setStyleSheet(f'color: white; border: none; background-color: {color};')
-
+        self.setColor(color)
         self.setCursor(QCursor(Qt.PointingHandCursor))
 
     def setColor(self, color):
-        '设置按钮的背景颜色'
-        self.setStyleSheet(f'color: white; border: none; background-color: {color};')
+        fill = QColor(color)
+        ink = "#243549" if fill.value() > 160 and fill.green() > 125 else "white"
+        edge = "#23394e" if fill.lightness() < 165 else fill.darker(108).name()
+        self.setStyleSheet(f"color:{ink}; border:1px solid {edge}; border-radius:5px; "
+                           f"background:{color}; font-weight:bold;")
 
 
 class StarButton(QPushButton):

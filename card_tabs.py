@@ -76,18 +76,6 @@ _CARD_TABS_INSTALL_DELAY_MS = 120
 
 
 class _CardTabManager:
-    _PANEL_STYLE = """
-        QLabel#card_pack_title, QLabel#card_tab_title {
-            padding: 5px;
-            font-weight: bold;
-        }
-        QListWidget#card_pack_list::item, QListWidget#card_tab_list::item {
-            padding: 7px 4px;
-            min-height: 28px;
-        }
-        QPushButton { min-height: 25px; }
-    """
-
     def __init__(self, app, editor):
         self.app = app
         self.editor = editor
@@ -123,6 +111,8 @@ class _CardTabManager:
         self.panel = tab_panel.build_panel(self)
         tab_panel.insert_panel(self)
         self._load_initial_packs()
+        if self._recovery_note and not os.environ.get("YGODIY_SUPPRESS_DIALOG"):
+            QTimer.singleShot(0, lambda: QMessageBox.warning(self.app, "草稿恢复", self._recovery_note))
         tab_images.start_image_prewarm(self)
         self._connect_signals()
         tab_history.install_undo_support(self)
@@ -145,17 +135,17 @@ class _CardTabManager:
         self.pack_list.currentRowChanged.connect(self._on_pack_changed)
         self.pack_list.itemChanged.connect(self._on_pack_item_changed)
         self.pack_list.customContextMenuRequested.connect(self._show_pack_context_menu)
-        self.pack_advanced_search_button.clicked.connect(self.open_pack_advanced_search)
+        self.pack_advanced_search_button.triggered.connect(self.open_pack_advanced_search)
         self.new_pack_button.clicked.connect(self.new_pack)
-        self.copy_pack_button.clicked.connect(self.copy_pack)
-        self.delete_pack_button.clicked.connect(self.delete_pack)
+        self.copy_pack_button.triggered.connect(self.copy_pack)
+        self.delete_pack_button.triggered.connect(self.delete_pack)
         self.tab_list.currentRowChanged.connect(self._on_row_changed)
         self.tab_list.customContextMenuRequested.connect(self._show_card_context_menu)
         self.card_advanced_search_button.clicked.connect(self.open_card_advanced_search)
         self.save_button.clicked.connect(self._save_clicked)
-        self.new_button.clicked.connect(self.new_tab)
-        self.copy_button.clicked.connect(self.copy_tab)
-        self.delete_button.clicked.connect(self.delete_tab)
+        self.new_button.clicked.connect(self._new_card)
+        self.copy_button.triggered.connect(self.copy_tab)
+        self.delete_button.triggered.connect(self.delete_tab)
         try:
             self.editor.card_name_edit.textChanged.connect(self._on_card_name_changed)
         except Exception:
@@ -164,7 +154,7 @@ class _CardTabManager:
             return
         app_instance = QApplication.instance()
         if app_instance is not None:
-            app_instance.aboutToQuit.connect(self.save_all)
+            app_instance.aboutToQuit.connect(self._save_on_quit)
         self.autosave_timer = QTimer(self.panel)
         self.autosave_timer.timeout.connect(self.autosave)
         self.autosave_timer.start(30000)
@@ -413,12 +403,16 @@ class _CardTabManager:
         if not data:
             return None
         data = self._with_feature_fields(data)
+        previous = (self._current_tab() or {}).get("data") or {}
+        if data is not None and isinstance(previous.get("android_style"), dict):
+            data["android_style"] = previous["android_style"]
         if data is not None and getattr(self.editor.card_img, "_card_tab_placeholder", False):
-            tab = self._current_tab()
-            if tab and (tab.get("data") or {}).get("_search_card_id"):
-                data["_search_card_id"] = tab["data"]["_search_card_id"]
-                data.pop("image", None)
-                data.pop(_CARD_TAB_IMAGE_REF_KEY, None)
+            # 读图失败时，透明占位图不能覆盖仍可恢复的引用或原始内容。
+            for key in ("image", _CARD_TAB_IMAGE_REF_KEY, "_search_card_id"):
+                if previous.get(key):
+                    data[key] = previous[key]
+                else:
+                    data.pop(key, None)
         return data
 
     def _collect_editor_data_fast(self):
@@ -466,7 +460,7 @@ class _CardTabManager:
         except Exception:
             _tab_log("读取模式显示设置失败:\n" + traceback.format_exc())
             effective = data
-        self._apply_editor_data_with_features(effective)
+        applied = self._apply_editor_data_with_features(effective)
         if mode_key == "rd" and rd_panel:
             try:
                 _apply_rd_panel_style(self.app, rd_panel)
@@ -474,12 +468,14 @@ class _CardTabManager:
                 _tab_log("恢复 RD 面板显示设置失败:\n" + traceback.format_exc())
         _rd_language_bar_sync(self.app)
         _of_sync_after_apply(self, data)
+        return applied
 
     def _apply_editor_data_with_features(self, data):
         editor = self.editor
         _load_customization_data(editor, data)
         restoring = getattr(editor, "_ygodiy_custom_restoring", False)
         editor._ygodiy_custom_restoring = True
+        applied = True
         try:
             self._apply_to_editor(data)
             _ensure_free_text(editor)
@@ -491,10 +487,12 @@ class _CardTabManager:
             _schedule_secret_watermark_recheck(editor)
         except Exception:
             _tab_log("应用标签页数据失败:\n" + traceback.format_exc())
+            applied = False
         finally:
             editor._ygodiy_custom_restoring = restoring
         _sync_customization_selection(editor)
         _manga_restore_options(self, data)
+        return applied
 
     @contextmanager
     def _restore_batch(self):
@@ -759,6 +757,13 @@ class _CardTabManager:
             self._add_pack_item(0, pack)
         self._select_pack(min(row, len(self.packs) - 1))
 
+    def _new_card(self):
+        self.app.combo_box.setCurrentIndex(0)
+        self.new_tab()
+        self.editor.form_tabs.setCurrentIndex(0)
+        self.editor.card_name_edit.setFocus()
+        self.editor.card_name_edit.selectAll()
+
     def new_tab(self):
         self._save_current_snapshot(full=False)
         tab = {"title": "青眼白龙", "data": _json_clone(self._default_data)}
@@ -885,8 +890,17 @@ class _CardTabManager:
             self.editor.request_card_lookup(str(card_id), art_only=True)
 
     def autosave(self):
-        self._save_current_snapshot(full=False)
-        self._request_write_state()
+        if self._busy:
+            return
+        if self._save_current_snapshot(full=False):
+            self._request_write_state()
+        else:
+            tab_storage.report_write(self, "无法取得当前卡片的数据，请等卡片加载完成后重试。")
+
+    def _save_on_quit(self):
+        # 主窗口正常关闭已在 closeEvent 检查过，保留直接退出事件循环的保存途径。
+        if self.app.isVisible():
+            self.save_all()
 
     def _save_clicked(self):
         self.save_all()
@@ -894,14 +908,18 @@ class _CardTabManager:
             QMessageBox.warning(self.app, "草稿保存失败", self._state_write_error)
         else:
             self.save_button.setText("已保存")
-            QTimer.singleShot(1800, lambda: self.save_button.setText("保存草稿"))
+            QTimer.singleShot(1800, lambda: self.save_button.write_finished.emit(self._state_write_error or ""))
 
     def save_all(self):
         self._state_write_generation += 1
-        if not self._save_current_snapshot(full=True):
-            self._state_write_error = "无法取得当前卡片的数据，请等卡片加载完成后重试。"
-            return
-        self._write_state()
+        try:
+            if not self._save_current_snapshot(full=True):
+                tab_storage.report_write(self, "无法取得当前卡片的数据，请等卡片加载完成后重试。")
+                return
+            self._write_state()
+        except Exception as error:
+            _tab_log("保存草稿失败:\n" + traceback.format_exc())
+            tab_storage.report_write(self, str(error) or "未能保存草稿")
 
 
 def _install_card_tabs(app, editor):

@@ -16,7 +16,6 @@ from PyQt5.QtGui import (
 from PyQt5.QtWidgets import (
     QFileDialog,
     QToolTip,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -66,7 +65,6 @@ class PastWidget(QWidget):
         self.config = PastConfig(**config_dict)
 
         self.parent_app = parent
-        self.past_layout = QVBoxLayout()
         card_controls.name_and_language(self, classic=True)
         card_controls.name_color(self)
         past_controls.artwork_and_details(self)
@@ -860,10 +858,12 @@ class PastWidget(QWidget):
                 'Image Files (*.jpg)')
         if file_name:
             self.save_dir = os.path.dirname(file_name)
-            self.save_image(file_name)
+            if not self.save_image(file_name):
+                from print_export import warn_save_failed
+                warn_save_failed(self, file_name)
 
     def save_image(self, file_name=''):
-        past_files.save_image(self, file_name)
+        return past_files.save_image(self, file_name)
 
     def update_shadow_ratio(self):
         W, H = int(self.card_rect.width()), int(self.card_rect.height())
